@@ -87,6 +87,23 @@ export async function readPlan(buffer: ArrayBuffer): Promise<ImportPlan> {
   throw new Error("This file doesn't look like your asset tracker workbook or a Ledgerly export. Expected sheets named Assets, Value History or Real Properties.");
 }
 
+/**
+ * Remove sheet parts that import never reads. Data validation (dropdowns) and conditional formatting ranges
+ * are expanded one cell at a time by the Excel reader, so a large range (for example a whole column)
+ * makes it run out of room ("Too many properties to enumerate").
+ */
+export function stripSheetXml(xml: string): string {
+  return xml
+    .replace(/<drawing [^>]*\/>/g, "")
+    .replace(/<legacyDrawing [^>]*\/>/g, "")
+    .replace(/<legacyDrawingHF [^>]*\/>/g, "")
+    .replace(/<tableParts[\s\S]*?<\/tableParts>/g, "")
+    .replace(/<tableParts [^>]*\/>/g, "")
+    .replace(/<dataValidations[\s\S]*?<\/dataValidations>/g, "")
+    .replace(/<conditionalFormatting[\s\S]*?<\/conditionalFormatting>/g, "")
+    .replace(/<extLst>[\s\S]*?<\/extLst>/g, "");
+}
+
 /** Charts, pictures and table definitions are not needed for import and trip up the Excel reader, so drop them first. */
 async function stripDrawings(buffer: ArrayBuffer): Promise<ArrayBuffer> {
   const zip = await JSZip.loadAsync(buffer);
@@ -94,11 +111,17 @@ async function stripDrawings(buffer: ArrayBuffer): Promise<ArrayBuffer> {
     if (/^xl\/(drawings|charts|media|tables)\//.test(name)) zip.remove(name);
     else if (/^xl\/worksheets\/sheet[^/]*\.xml$/.test(name)) {
       const xml = await zip.file(name)!.async("string");
-      zip.file(name, xml.replace(/<drawing [^>]*\/>/g, "").replace(/<legacyDrawing [^>]*\/>/g, "").replace(/<tableParts[\s\S]*?<\/tableParts>/g, "").replace(/<tableParts [^>]*\/>/g, ""));
+      zip.file(name, stripSheetXml(xml));
     } else if (/^xl\/worksheets\/_rels\/.*\.rels$/.test(name)) {
       const xml = await zip.file(name)!.async("string");
       zip.file(name, xml.replace(/<Relationship [^>]*Type="[^"]*\/(drawing|vmlDrawing|table)"[^>]*\/>/g, ""));
     }
+  }
+  // Named ranges are expanded cell by cell by the reader, and large ones can make it fail. Import doesn't use them.
+  const wbx = zip.file("xl/workbook.xml");
+  if (wbx) {
+    const xml = await wbx.async("string");
+    zip.file("xl/workbook.xml", xml.replace(/<definedNames>[\s\S]*?<\/definedNames>/g, "").replace(/<definedNames\s*\/>/g, ""));
   }
   const ct = zip.file("[Content_Types].xml");
   if (ct) {

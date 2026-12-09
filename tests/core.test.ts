@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll } from "vitest";
 import { readFileSync, existsSync } from "node:fs";
 import { setBackendForTests } from "../src/lib/db";
 import { ensureSchema, loadAll, saveBatch } from "../src/lib/repo";
-import { readPlan, planStatements, exportWorkbook } from "../src/lib/excel";
+import { readPlan, planStatements, exportWorkbook, stripSheetXml } from "../src/lib/excel";
 import { totalsOn, valueOf, latestDate } from "../src/lib/valuation";
 import { matches, normalize } from "../src/lib/search";
 import { memoryBackend } from "./helpers";
@@ -82,5 +82,13 @@ describe.skipIf(!existsSync(SAMPLE))("import of the Excel tracker", () => {
     const again = await loadAll();
     expect(Math.round(totalsOn(again, "2026-09-30").netWorth)).toBe(55301820);
     expect(again.assets).toHaveLength(15);
+  });
+});
+
+describe("import robustness", () => {
+  it("drops dropdown, color-rule and extension ranges the reader would expand cell by cell", () => {
+    const xml = `<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><conditionalFormatting sqref="C:XFD"><cfRule type="expression"><formula>1</formula></cfRule></conditionalFormatting><dataValidations count="1"><dataValidation sqref="A1:XFD1048576" type="list"><formula1>X</formula1></dataValidation></dataValidations><drawing r:id="rId1"/><extLst><ext uri="x"><x14:dataValidations/></ext></extLst></worksheet>`;
+    const out = stripSheetXml(xml);
+    expect(out).toBe(`<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>`);
   });
 });
