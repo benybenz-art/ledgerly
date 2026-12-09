@@ -85,8 +85,8 @@ export default function Overview() {
 
       <div className="row" style={{ alignItems: "stretch", flexWrap: "wrap" }}>
         <div className="card" style={{ flex: "1.65 1 520px", padding: "22px 24px" }}>
-          <div style={{ display: "flex", alignItems: "flex-start" }}>
-            <div style={{ flex: 1 }}>
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
               <div className="lbl">Total net worth</div>
               <div className="big">{money(t.netWorth, base)}</div>
               <div style={{ display: "flex", gap: 10, marginTop: 10, alignItems: "center", flexWrap: "wrap" }}>
@@ -94,7 +94,7 @@ export default function Overview() {
                 {first && first.date !== prevDate && <><span className={"chip " + (t.netWorth >= first.value ? "up" : "dn")} style={{ marginLeft: 6 }}>{t.netWorth >= first.value ? "▲" : "▼"} {money(Math.abs(t.netWorth - first.value), base)} ({Math.abs(((t.netWorth - first.value) / (first.value || 1)) * 100).toFixed(1)}%)</span><span className="mut" style={{ fontSize: 13 }}>since {fmtDate(first.date)}</span></>}
               </div>
               {t.liabilities > 0 && <div className="mut" style={{ fontSize: 12.5, marginTop: 8 }}>Assets {money(t.assets, base)} − liabilities {money(t.liabilities, base)}</div>}
-              {t.missingRates.length > 0 && <div className="chip warn" style={{ marginTop: 8 }}><Icon name="alert" size={13} /> No exchange rate for {t.missingRates.join(", ")}: those assets are left out. Add a rate in Update values or Settings.</div>}
+              {t.missingRates.length > 0 && <div className="chip warn" style={{ marginTop: 8, whiteSpace: "normal" }}><Icon name="alert" size={13} /> No exchange rate for {t.missingRates.join(", ")}: those assets are left out. Add a rate in Update values or Settings.</div>}
             </div>
             <div className="seg">{(["3M", "YTD", "1Y", "All"] as const).map((r) => <button key={r} className={range === r ? "on" : ""} onClick={() => setRange(r)}>{r}</button>)}</div>
           </div>

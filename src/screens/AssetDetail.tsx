@@ -152,41 +152,6 @@ export default function AssetDetail({ id }: { id: string }) {
       )}
     </>
   );
-
-  function ValuationEditor({ assetId, currency, entry, onClose }: { assetId: string; currency: string; entry: Valuation | null; onClose: () => void }) {
-    const [amt, setAmt] = useState(toTyping(entry?.amount));
-    const [date, setDate] = useState(entry?.date ?? (asOf > today() ? today() : asOf));
-    const [note, setNote] = useState(entry?.note ?? "");
-    const [err, setErr] = useState("");
-    const exists = (data.valuations[assetId] ?? []).find((x) => x.date === date && x.id !== entry?.id);
-    const save = async () => {
-      const n = parseMoney(amt);
-      if (n == null) return setErr("Type an amount.");
-      try {
-        if (entry) await updateValuation(entry.id, assetId, date, n, note || null);
-        else await saveValuation(assetId, date, n, note || null);
-        await reload();
-        toast("Saved");
-        onClose();
-      } catch (e) { setErr(friendlyError(e)); }
-    };
-    return (
-      <Modal title={entry ? "Fix this value" : "Add a value"} onClose={onClose}>
-        <div className="form-grid">
-          <div className="field"><label>Value</label><MoneyInput className="input big" value={amt} onChange={setAmt} currency={currency} autoFocus onKeyDown={(e) => e.key === "Enter" && save()} /></div>
-          <div className="field"><label>Value as of</label><input className="input" type="date" value={date} onChange={(e) => setDate(e.target.value)} style={{ height: 50 }} /></div>
-          <div className="field" style={{ gridColumn: "1 / -1" }}><label>Note (optional)</label><input className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Q3 statement, appraisal by…" /></div>
-        </div>
-        {exists && <div className="chip warn" style={{ whiteSpace: "normal" }}>There is already a value on {fmtDate(date)} ({money(exists.amount, currency)}). Saving replaces it.</div>}
-        {err && <div className="err">{err}</div>}
-        <div className="modal-foot">
-          {entry && <button className="btn ghost" style={{ color: "#DC2626", marginRight: "auto" }} onClick={async () => { await deleteValuation(entry.id); await reload(); toast("Value deleted"); onClose(); }}><Icon name="trash" size={14} /> Delete this value</button>}
-          <button className="pill" onClick={onClose}>Cancel</button>
-          <button className="btn" onClick={save}>Save</button>
-        </div>
-      </Modal>
-    );
-  }
 }
 
 function Files({ assetId, kinds }: { assetId: string; kinds: string[] }) {
@@ -332,3 +297,39 @@ function Viewer({ f, onClose, onDeleted }: { f: AttachmentMeta; onClose: () => v
     </Modal>
   );
 }
+
+function ValuationEditor({ assetId, currency, entry, onClose }: { assetId: string; currency: string; entry: Valuation | null; onClose: () => void }) {
+    const { data, asOf, reload, toast } = useApp();
+    const [amt, setAmt] = useState(toTyping(entry?.amount));
+    const [date, setDate] = useState(entry?.date ?? (asOf > today() ? today() : asOf));
+    const [note, setNote] = useState(entry?.note ?? "");
+    const [err, setErr] = useState("");
+    const exists = (data.valuations[assetId] ?? []).find((x) => x.date === date && x.id !== entry?.id);
+    const save = async () => {
+      const n = parseMoney(amt);
+      if (n == null) return setErr("Type an amount.");
+      try {
+        if (entry) await updateValuation(entry.id, assetId, date, n, note || null);
+        else await saveValuation(assetId, date, n, note || null);
+        await reload();
+        toast("Saved");
+        onClose();
+      } catch (e) { setErr(friendlyError(e)); }
+    };
+    return (
+      <Modal title={entry ? "Fix this value" : "Add a value"} onClose={onClose}>
+        <div className="form-grid">
+          <div className="field"><label>Value</label><MoneyInput className="input big" value={amt} onChange={setAmt} currency={currency} autoFocus onKeyDown={(e) => e.key === "Enter" && save()} /></div>
+          <div className="field"><label>Value as of</label><input className="input" type="date" value={date} onChange={(e) => setDate(e.target.value)} style={{ height: 50 }} /></div>
+          <div className="field" style={{ gridColumn: "1 / -1" }}><label>Note (optional)</label><input className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Q3 statement, appraisal by…" /></div>
+        </div>
+        {exists && <div className="chip warn" style={{ whiteSpace: "normal" }}>There is already a value on {fmtDate(date)} ({money(exists.amount, currency)}). Saving replaces it.</div>}
+        {err && <div className="err">{err}</div>}
+        <div className="modal-foot">
+          {entry && <button className="btn ghost" style={{ color: "#DC2626", marginRight: "auto" }} onClick={async () => { await deleteValuation(entry.id); await reload(); toast("Value deleted"); onClose(); }}><Icon name="trash" size={14} /> Delete this value</button>}
+          <button className="pill" onClick={onClose}>Cancel</button>
+          <button className="btn" onClick={save}>Save</button>
+        </div>
+      </Modal>
+    );
+  }

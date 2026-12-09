@@ -16,7 +16,7 @@ export function money(v: number | null | undefined, currency = "PHP", opts: { de
 export function compact(v: number, currency = "PHP") {
   if (hidden) return symbolOf(currency) + "•••";
   const a = Math.abs(v);
-  const s = a >= 1e9 ? (a / 1e9).toFixed(2) + "B" : a >= 1e6 ? (a / 1e6).toFixed(1) + "M" : a >= 1e3 ? (a / 1e3).toFixed(0) + "K" : a.toFixed(0);
+  const s = a >= 1e9 ? (a / 1e9).toFixed(2) + "B" : a >= 1e6 ? (a / 1e6).toFixed(1) + "M" : a >= 1e3 ? (a / 1e3).toFixed(0) + "K" : a >= 10 ? a.toFixed(0) : String(Number(a.toPrecision(3)));
   return (v < 0 ? "−" : "") + symbolOf(currency) + s;
 }
 
@@ -50,7 +50,12 @@ export function maskAccount(s: string | null | undefined) {
   return "••" + clean.slice(-3);
 }
 export function uid() {
-  return crypto.randomUUID();
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 export function fileSize(n: number) {
   return n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB";

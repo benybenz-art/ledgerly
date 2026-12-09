@@ -62,5 +62,30 @@ await page.click(".nav >> text=Settings");
 await shot("60-settings");
 await page.click("text=Currencies & rates");
 await shot("61-currencies");
+// add an asset in a new currency
+await page.click(".nav >> text=Assets");
+await page.click("text=Add asset");
+await page.click(".modal >> text=Stocks & Crypto");
+await page.fill('.modal input[placeholder^="e.g. BPI"]', "Bitcoin wallet");
+await page.selectOption(".modal select >> nth=1", "BTC");
+await page.locator(".modal .money input").nth(1).fill("0.25");
+await shot("70-add-asset");
+await page.click(".modal button.btn:has-text('Add asset')");
+await page.waitForTimeout(300);
+await shot("71-new-asset");
+// attach a file
+const [fc2] = await Promise.all([page.waitForEvent("filechooser"), page.click("text=drop a photo or PDF")]);
+await fc2.setFiles(process.argv[5] ?? "public/favicon.png");
+await page.click(".modal button.btn:has-text('Add')");
+await page.waitForTimeout(400);
+await shot("72-file");
+// fix a past value on the Family Trust Fund
+await page.click(".nav >> text=Assets");
+await page.click("text=Family Trust Fund");
+await page.locator('button[title="Fix or delete"]').first().click();
+await shot("73-fix-value");
+await page.keyboard.press("Escape");
+await page.click(".nav >> text=Overview");
+await shot("74-overview-after");
 console.log("errors:", JSON.stringify(errors, null, 1));
 await browser.close();
