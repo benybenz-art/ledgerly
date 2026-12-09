@@ -1,0 +1,550 @@
+//! Ledgerly native side: an encrypted vault (SQLCipher database + wrapped key),
+//! generic SQL access for the UI, attachments, backups and file I/O.
+//! Nothing here opens a network connection.
+
+use argon2::{Algorithm, Argon2, Params, Version};
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use chacha20poly1305::{
+    aead::{Aead, KeyInit, OsRng},
+    XChaCha20Poly1305, XNonce,
+};
+use rand::RngCore;
+use rusqlite::{params_from_iter, types::ValueRef, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+use tauri::{Manager, State};
+
+const DB_FILE: &str = "ledgerly.db";
+const VAULT_FILE: &str = "vault.json";
+const BACKUP_MAGIC: &[u8] = b"LEDGERLY-BACKUP-1\n";
+const AUTO_BACKUPS_KEPT: usize = 10;
+
+type CmdResult<T> = Result<T, String>;
+
+fn err<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+// ---------- key wrapping ----------
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Wrapped {
+    salt: String,
+    nonce: String,
+    data: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct VaultFile {
+    version: u32,
+    password: Wrapped,
+    recovery: Wrapped,
+}
+
+fn derive(secret: &str, salt: &[u8]) -> CmdResult<[u8; 32]> {
+    // Argon2id, 64 MiB, 3 passes: slow enough to resist guessing, ~0.5s on a laptop.
+    let params = Params::new(64 * 1024, 3, 1, Some(32)).map_err(err)?;
+    let a = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut out = [0u8; 32];
+    a.hash_password_into(secret.as_bytes(), salt, &mut out).map_err(err)?;
+    Ok(out)
+}
+
+fn wrap(master: &[u8; 32], secret: &str) -> CmdResult<Wrapped> {
+    let mut salt = [0u8; 16];
+    OsRng.fill_bytes(&mut salt);
+    let k = derive(secret, &salt)?;
+    let cipher = XChaCha20Poly1305::new((&k).into());
+    let mut nonce = [0u8; 24];
+    OsRng.fill_bytes(&mut nonce);
+    let data = cipher
+        .encrypt(XNonce::from_slice(&nonce), master.as_ref())
+        .map_err(|_| "encryption failed".to_string())?;
+    Ok(Wrapped { salt: B64.encode(salt), nonce: B64.encode(nonce), data: B64.encode(data) })
+}
+
+fn unwrap(w: &Wrapped, secret: &str) -> CmdResult<[u8; 32]> {
+    let salt = B64.decode(&w.salt).map_err(err)?;
+    let nonce = B64.decode(&w.nonce).map_err(err)?;
+    let data = B64.decode(&w.data).map_err(err)?;
+    let k = derive(secret, &salt)?;
+    let cipher = XChaCha20Poly1305::new((&k).into());
+    let plain = cipher
+        .decrypt(XNonce::from_slice(&nonce), data.as_ref())
+        .map_err(|_| "WRONG_SECRET".to_string())?;
+    let mut out = [0u8; 32];
+    if plain.len() != 32 {
+        return Err("corrupt vault".into());
+    }
+    out.copy_from_slice(&plain);
+    Ok(out)
+}
+
+/// Recovery keys look like ABCD-EFGH-... (base32, no ambiguous characters).
+fn new_recovery_key() -> String {
+    const ALPHA: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut bytes = [0u8; 24];
+    OsRng.fill_bytes(&mut bytes);
+    let chars: Vec<char> = bytes.iter().map(|b| ALPHA[(*b as usize) % 32] as char).collect();
+    chars.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join("-")
+}
+
+fn normalize_recovery(k: &str) -> String {
+    let clean: String = k.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
+    clean.as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).to_string()).collect::<Vec<_>>().join("-")
+}
+
+fn open_db(path: &Path, master: &[u8; 32]) -> CmdResult<Connection> {
+    let conn = Connection::open(path).map_err(err)?;
+    conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex::encode(master))).map_err(err)?;
+    // Fails here if the key is wrong or the file is not a Ledgerly database.
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
+        .map_err(|_| "WRONG_SECRET".to_string())?;
+    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = DELETE;").map_err(err)?;
+    Ok(conn)
+}
+
+// ---------- state ----------
+
+struct Vault {
+    conn: Option<Connection>,
+    dir: PathBuf,
+}
+
+struct AppState(Mutex<Vault>);
+
+fn vault_dir(app: &tauri::AppHandle) -> CmdResult<PathBuf> {
+    let d = app.path().app_data_dir().map_err(err)?;
+    fs::create_dir_all(d.join("backups")).map_err(err)?;
+    Ok(d)
+}
+
+fn read_vault_file(dir: &Path) -> CmdResult<VaultFile> {
+    let s = fs::read_to_string(dir.join(VAULT_FILE)).map_err(err)?;
+    serde_json::from_str(&s).map_err(err)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> CmdResult<()> {
+    let tmp = path.with_extension("tmp");
+    {
+        let mut f = fs::File::create(&tmp).map_err(err)?;
+        f.write_all(bytes).map_err(err)?;
+        f.sync_all().map_err(err)?;
+    }
+    fs::rename(&tmp, path).map_err(err)
+}
+
+// ---------- vault commands ----------
+
+#[derive(Serialize)]
+struct Status {
+    exists: bool,
+    unlocked: bool,
+    folder: String,
+}
+
+#[tauri::command]
+fn vault_status(state: State<AppState>) -> CmdResult<Status> {
+    let v = state.0.lock().map_err(err)?;
+    Ok(Status {
+        exists: v.dir.join(VAULT_FILE).exists() && v.dir.join(DB_FILE).exists(),
+        unlocked: v.conn.is_some(),
+        folder: v.dir.to_string_lossy().to_string(),
+    })
+}
+
+#[tauri::command]
+fn vault_create(state: State<AppState>, password: String) -> CmdResult<String> {
+    let mut v = state.0.lock().map_err(err)?;
+    if v.dir.join(VAULT_FILE).exists() {
+        return Err("A vault already exists on this computer.".into());
+    }
+    if password.chars().count() < 8 {
+        return Err("Use at least 8 characters.".into());
+    }
+    let mut master = [0u8; 32];
+    OsRng.fill_bytes(&mut master);
+    let recovery = new_recovery_key();
+    let vf = VaultFile { version: 1, password: wrap(&master, &password)?, recovery: wrap(&master, &recovery)? };
+    let _ = fs::remove_file(v.dir.join(DB_FILE));
+    let conn = open_db(&v.dir.join(DB_FILE), &master)?;
+    write_atomic(&v.dir.join(VAULT_FILE), serde_json::to_string_pretty(&vf).map_err(err)?.as_bytes())?;
+    v.conn = Some(conn);
+    Ok(recovery)
+}
+
+#[tauri::command]
+fn vault_unlock(state: State<AppState>, password: String) -> CmdResult<()> {
+    let mut v = state.0.lock().map_err(err)?;
+    let vf = read_vault_file(&v.dir)?;
+    let master = unwrap(&vf.password, &password)?;
+    let conn = open_db(&v.dir.join(DB_FILE), &master)?;
+    v.conn = Some(conn);
+    Ok(())
+}
+
+#[tauri::command]
+fn vault_recover(state: State<AppState>, recovery_key: String, new_password: String) -> CmdResult<()> {
+    let mut v = state.0.lock().map_err(err)?;
+    if new_password.chars().count() < 8 {
+        return Err("Use at least 8 characters.".into());
+    }
+    let mut vf = read_vault_file(&v.dir)?;
+    let master = unwrap(&vf.recovery, &normalize_recovery(&recovery_key))?;
+    let conn = open_db(&v.dir.join(DB_FILE), &master)?;
+    vf.password = wrap(&master, &new_password)?;
+    write_atomic(&v.dir.join(VAULT_FILE), serde_json::to_string_pretty(&vf).map_err(err)?.as_bytes())?;
+    v.conn = Some(conn);
+    Ok(())
+}
+
+#[tauri::command]
+fn vault_change_password(state: State<AppState>, old_password: String, new_password: String) -> CmdResult<()> {
+    let v = state.0.lock().map_err(err)?;
+    if new_password.chars().count() < 8 {
+        return Err("Use at least 8 characters.".into());
+    }
+    let mut vf = read_vault_file(&v.dir)?;
+    let master = unwrap(&vf.password, &old_password)?;
+    vf.password = wrap(&master, &new_password)?;
+    write_atomic(&v.dir.join(VAULT_FILE), serde_json::to_string_pretty(&vf).map_err(err)?.as_bytes())
+}
+
+#[tauri::command]
+fn vault_new_recovery_key(state: State<AppState>, password: String) -> CmdResult<String> {
+    let v = state.0.lock().map_err(err)?;
+    let mut vf = read_vault_file(&v.dir)?;
+    let master = unwrap(&vf.password, &password)?;
+    let rk = new_recovery_key();
+    vf.recovery = wrap(&master, &rk)?;
+    write_atomic(&v.dir.join(VAULT_FILE), serde_json::to_string_pretty(&vf).map_err(err)?.as_bytes())?;
+    Ok(rk)
+}
+
+#[tauri::command]
+fn vault_lock(state: State<AppState>) -> CmdResult<()> {
+    let mut v = state.0.lock().map_err(err)?;
+    v.conn = None;
+    Ok(())
+}
+
+// ---------- SQL ----------
+
+fn to_sql(v: &Value) -> rusqlite::types::Value {
+    use rusqlite::types::Value as V;
+    match v {
+        Value::Null => V::Null,
+        Value::Bool(b) => V::Integer(*b as i64),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                V::Integer(i)
+            } else {
+                V::Real(n.as_f64().unwrap_or(0.0))
+            }
+        }
+        Value::String(s) => V::Text(s.clone()),
+        other => V::Text(other.to_string()),
+    }
+}
+
+fn run_query(conn: &Connection, sql: &str, params: &[Value]) -> CmdResult<Vec<Map<String, Value>>> {
+    let mut stmt = conn.prepare(sql).map_err(err)?;
+    let names: Vec<String> = stmt.column_names().map(|s| s.to_string()).collect();
+    let mut rows = stmt.query(params_from_iter(params.iter().map(to_sql))).map_err(err)?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(err)? {
+        let mut m = Map::new();
+        for (i, n) in names.iter().enumerate() {
+            let v = match row.get_ref(i).map_err(err)? {
+                ValueRef::Null => Value::Null,
+                ValueRef::Integer(x) => Value::from(x),
+                ValueRef::Real(x) => Value::from(x),
+                ValueRef::Text(t) => Value::from(String::from_utf8_lossy(t).to_string()),
+                ValueRef::Blob(b) => Value::from(B64.encode(b)),
+            };
+            m.insert(n.clone(), v);
+        }
+        out.push(m);
+    }
+    Ok(out)
+}
+
+#[derive(Serialize)]
+struct ExecResult {
+    changes: usize,
+    last_id: i64,
+}
+
+#[derive(Deserialize)]
+struct Stmt {
+    sql: String,
+    #[serde(default)]
+    params: Vec<Value>,
+}
+
+macro_rules! conn {
+    ($v:expr) => {
+        $v.conn.as_ref().ok_or_else(|| "LOCKED".to_string())?
+    };
+}
+
+#[tauri::command]
+fn db_query(state: State<AppState>, sql: String, params: Vec<Value>) -> CmdResult<Vec<Map<String, Value>>> {
+    let v = state.0.lock().map_err(err)?;
+    run_query(conn!(v), &sql, &params)
+}
+
+#[tauri::command]
+fn db_execute(state: State<AppState>, sql: String, params: Vec<Value>) -> CmdResult<ExecResult> {
+    let v = state.0.lock().map_err(err)?;
+    let c = conn!(v);
+    let changes = c.execute(&sql, params_from_iter(params.iter().map(to_sql))).map_err(err)?;
+    Ok(ExecResult { changes, last_id: c.last_insert_rowid() })
+}
+
+#[tauri::command]
+fn db_exec_script(state: State<AppState>, sql: String) -> CmdResult<()> {
+    let v = state.0.lock().map_err(err)?;
+    conn!(v).execute_batch(&sql).map_err(err)
+}
+
+/// Runs many statements in one transaction: all succeed or none do.
+#[tauri::command]
+fn db_batch(state: State<AppState>, statements: Vec<Stmt>) -> CmdResult<usize> {
+    let mut v = state.0.lock().map_err(err)?;
+    let c = v.conn.as_mut().ok_or_else(|| "LOCKED".to_string())?;
+    let tx = c.transaction().map_err(err)?;
+    let mut n = 0;
+    for s in &statements {
+        n += tx.execute(&s.sql, params_from_iter(s.params.iter().map(to_sql))).map_err(|e| format!("{e} in: {}", s.sql))?;
+    }
+    tx.commit().map_err(err)?;
+    Ok(n)
+}
+
+// ---------- attachments (binary) ----------
+
+#[tauri::command]
+fn attachment_put(
+    state: State<AppState>,
+    id: String,
+    asset_id: String,
+    name: String,
+    kind: String,
+    mime: String,
+    doc_date: Option<String>,
+    data_b64: String,
+) -> CmdResult<()> {
+    let v = state.0.lock().map_err(err)?;
+    let data = B64.decode(data_b64).map_err(err)?;
+    conn!(v)
+        .execute(
+            "INSERT INTO attachments (id, asset_id, name, kind, mime, size, doc_date, data, added_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8, datetime('now'))",
+            rusqlite::params![id, asset_id, name, kind, mime, data.len() as i64, doc_date, data],
+        )
+        .map_err(err)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn attachment_get(state: State<AppState>, id: String) -> CmdResult<String> {
+    let v = state.0.lock().map_err(err)?;
+    let data: Vec<u8> = conn!(v)
+        .query_row("SELECT data FROM attachments WHERE id = ?1", [id], |r| r.get(0))
+        .map_err(err)?;
+    Ok(B64.encode(data))
+}
+
+// ---------- backups ----------
+
+fn make_backup_bytes(dir: &Path) -> CmdResult<Vec<u8>> {
+    let vault = fs::read(dir.join(VAULT_FILE)).map_err(err)?;
+    let db = fs::read(dir.join(DB_FILE)).map_err(err)?;
+    let mut out = Vec::with_capacity(db.len() + vault.len() + 64);
+    out.extend_from_slice(BACKUP_MAGIC);
+    out.extend_from_slice(&(vault.len() as u64).to_le_bytes());
+    out.extend_from_slice(&vault);
+    out.extend_from_slice(&db);
+    Ok(out)
+}
+
+fn backup_name() -> String {
+    format!("Ledgerly-backup-{}.ledgerly", chrono::Local::now().format("%Y-%m-%d-%H%M%S"))
+}
+
+/// Writes an encrypted backup (same password) into `folder`, or the app's own backup folder.
+#[tauri::command]
+fn backup_now(state: State<AppState>, folder: Option<String>) -> CmdResult<String> {
+    let v = state.0.lock().map_err(err)?;
+    conn!(v); // must be unlocked, so the file is consistent (no open transaction)
+    let target_dir = match folder {
+        Some(f) if !f.is_empty() => PathBuf::from(f),
+        _ => v.dir.join("backups"),
+    };
+    fs::create_dir_all(&target_dir).map_err(err)?;
+    let path = target_dir.join(backup_name());
+    write_atomic(&path, &make_backup_bytes(&v.dir)?)?;
+    if target_dir == v.dir.join("backups") {
+        prune_backups(&target_dir);
+    }
+    Ok(path.to_string_lossy().to_string())
+}
+
+fn prune_backups(dir: &Path) {
+    if let Ok(rd) = fs::read_dir(dir) {
+        let mut files: Vec<PathBuf> = rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().map(|x| x == "ledgerly").unwrap_or(false))
+            .collect();
+        files.sort();
+        while files.len() > AUTO_BACKUPS_KEPT {
+            let _ = fs::remove_file(files.remove(0));
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct BackupInfo {
+    path: String,
+    size: u64,
+}
+
+#[tauri::command]
+fn backup_list(state: State<AppState>) -> CmdResult<Vec<BackupInfo>> {
+    let v = state.0.lock().map_err(err)?;
+    let mut out: Vec<BackupInfo> = fs::read_dir(v.dir.join("backups"))
+        .map_err(err)?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().map(|x| x == "ledgerly").unwrap_or(false))
+        .map(|e| BackupInfo { path: e.path().to_string_lossy().to_string(), size: e.metadata().map(|m| m.len()).unwrap_or(0) })
+        .collect();
+    out.sort_by(|a, b| b.path.cmp(&a.path));
+    Ok(out)
+}
+
+fn parse_backup(bytes: &[u8]) -> CmdResult<(VaultFile, Vec<u8>, &[u8])> {
+    if !bytes.starts_with(BACKUP_MAGIC) {
+        return Err("This is not a Ledgerly backup file.".into());
+    }
+    let rest = &bytes[BACKUP_MAGIC.len()..];
+    let mut lenb = [0u8; 8];
+    lenb.copy_from_slice(&rest[..8]);
+    let n = u64::from_le_bytes(lenb) as usize;
+    let vault_bytes = rest[8..8 + n].to_vec();
+    let vf: VaultFile = serde_json::from_slice(&vault_bytes).map_err(err)?;
+    Ok((vf, vault_bytes, &rest[8 + n..]))
+}
+
+/// Restores a backup. The password must be the one that was in use when the backup was made.
+/// The current data is saved as a backup first.
+#[tauri::command]
+fn backup_restore(state: State<AppState>, path: String, password: String) -> CmdResult<()> {
+    let mut v = state.0.lock().map_err(err)?;
+    let mut bytes = Vec::new();
+    fs::File::open(&path).map_err(err)?.read_to_end(&mut bytes).map_err(err)?;
+    let (vf, vault_bytes, db_bytes) = parse_backup(&bytes)?;
+    let master = unwrap(&vf.password, &password)?;
+    // Verify the database opens before touching current data.
+    let probe = v.dir.join("restore-probe.db");
+    fs::write(&probe, db_bytes).map_err(err)?;
+    let ok = open_db(&probe, &master);
+    let _ = fs::remove_file(&probe);
+    ok?;
+    v.conn = None;
+    if v.dir.join(VAULT_FILE).exists() {
+        let safety = make_backup_bytes(&v.dir)?;
+        write_atomic(&v.dir.join("backups").join(format!("Before-restore-{}", backup_name())), &safety)?;
+    }
+    write_atomic(&v.dir.join(DB_FILE), db_bytes)?;
+    write_atomic(&v.dir.join(VAULT_FILE), &vault_bytes)?;
+    v.conn = Some(open_db(&v.dir.join(DB_FILE), &master)?);
+    Ok(())
+}
+
+// ---------- plain file I/O for import/export chosen through the system dialog ----------
+
+#[tauri::command]
+fn file_read(path: String) -> CmdResult<String> {
+    Ok(B64.encode(fs::read(path).map_err(err)?))
+}
+
+#[tauri::command]
+fn file_write(path: String, data_b64: String) -> CmdResult<()> {
+    let bytes = B64.decode(data_b64).map_err(err)?;
+    fs::write(path, bytes).map_err(err)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let dir = vault_dir(app.handle())?;
+            app.manage(AppState(Mutex::new(Vault { conn: None, dir })));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            vault_status,
+            vault_create,
+            vault_unlock,
+            vault_recover,
+            vault_change_password,
+            vault_new_recovery_key,
+            vault_lock,
+            db_query,
+            db_execute,
+            db_exec_script,
+            db_batch,
+            attachment_put,
+            attachment_get,
+            backup_now,
+            backup_list,
+            backup_restore,
+            file_read,
+            file_write
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Ledgerly");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrap_roundtrip_and_wrong_password() {
+        let mut m = [0u8; 32];
+        OsRng.fill_bytes(&mut m);
+        let w = wrap(&m, "correct horse").unwrap();
+        assert_eq!(unwrap(&w, "correct horse").unwrap(), m);
+        assert_eq!(unwrap(&w, "wrong").unwrap_err(), "WRONG_SECRET");
+    }
+
+    #[test]
+    fn recovery_key_normalizes() {
+        let k = new_recovery_key();
+        assert_eq!(normalize_recovery(&k.to_lowercase().replace('-', " ")), k);
+    }
+
+    #[test]
+    fn encrypted_db_rejects_wrong_key() {
+        let dir = std::env::temp_dir().join(format!("ledgerly-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("t.db");
+        let _ = fs::remove_file(&p);
+        let k1 = [7u8; 32];
+        let c = open_db(&p, &k1).unwrap();
+        c.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES ('secret-value');").unwrap();
+        drop(c);
+        let raw = fs::read(&p).unwrap();
+        assert!(!raw.windows(12).any(|w| w == b"secret-value"), "plaintext found on disk");
+        assert!(open_db(&p, &[8u8; 32]).is_err());
+        assert!(open_db(&p, &k1).is_ok());
+    }
+}

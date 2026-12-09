@@ -1,0 +1,118 @@
+// The valuation rules carried over from the Excel workbook:
+//  - an asset's value on a date is its latest valuation on or before that date
+//    (blank = unchanged, the earlier value carries forward);
+//  - an asset with no valuation yet is left out of totals;
+//  - a property/asset before its acquisition date is "not yet acquired";
+//  - a foreign amount converts at the latest rate on or before the date,
+//    else the fallback rate in Settings;
+//  - liabilities subtract from net worth.
+import type { Asset, Data, Valuation } from "./types";
+
+export type Status = "valued" | "carried" | "no_value" | "not_acquired" | "closed";
+
+export interface AssetValue {
+  asset: Asset;
+  status: Status;
+  amount: number | null; // in the asset's own currency
+  base: number | null; // converted to the base currency (positive, even for liabilities)
+  valuedOn: string | null;
+  previous: Valuation | null; // the valuation before the one in use
+  rate: number | null;
+}
+
+export function latestOnOrBefore<T extends { date: string }>(list: T[] | undefined, date: string): T | null {
+  if (!list || !list.length) return null;
+  let lo = 0, hi = list.length - 1, ans = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid].date <= date) { ans = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  return ans >= 0 ? list[ans] : null;
+}
+
+export function rateOn(data: Data, currency: string, date: string): number | null {
+  if (currency === data.settings.base_currency) return 1;
+  const r = latestOnOrBefore(data.rates[currency], date);
+  if (r) return r.rate;
+  const f = data.settings.fallback_rates[currency];
+  return typeof f === "number" && f > 0 ? f : null;
+}
+
+export function valueOf(data: Data, asset: Asset, date: string): AssetValue {
+  const base: AssetValue = { asset, status: "no_value", amount: null, base: null, valuedOn: null, previous: null, rate: null };
+  if (asset.status === "closed" && asset.closed_on && asset.closed_on <= date) return { ...base, status: "closed" };
+  if (asset.acquired_on && asset.acquired_on > date) return { ...base, status: "not_acquired" };
+  const list = data.valuations[asset.id] ?? [];
+  const v = latestOnOrBefore(list, date);
+  if (!v) return base;
+  const idx = list.indexOf(v);
+  const rate = rateOn(data, asset.currency, date);
+  return {
+    asset,
+    status: v.date === date ? "valued" : "carried",
+    amount: v.amount,
+    base: rate == null ? null : v.amount * rate,
+    valuedOn: v.date,
+    previous: idx > 0 ? list[idx - 1] : null,
+    rate,
+  };
+}
+
+export function isLiability(data: Data, a: Asset) {
+  return !!data.categories.find((c) => c.id === a.category_id)?.is_liability;
+}
+
+export interface Totals {
+  assets: number; liabilities: number; netWorth: number;
+  byCategory: Record<string, number>; byType: Record<string, number>; byCurrency: Record<string, number>;
+  counted: number; missingRates: string[];
+}
+
+export function totalsOn(data: Data, date: string, filter?: (a: Asset) => boolean): Totals {
+  const t: Totals = { assets: 0, liabilities: 0, netWorth: 0, byCategory: {}, byType: {}, byCurrency: {}, counted: 0, missingRates: [] };
+  for (const a of data.assets) {
+    if (filter && !filter(a)) continue;
+    const v = valueOf(data, a, date);
+    if (v.amount == null) continue;
+    if (v.base == null) {
+      if (!t.missingRates.includes(a.currency)) t.missingRates.push(a.currency);
+      continue;
+    }
+    t.counted++;
+    if (isLiability(data, a)) t.liabilities += v.base;
+    else {
+      t.assets += v.base;
+      const type = a.type_id ?? "none";
+      t.byType[type] = (t.byType[type] ?? 0) + v.base;
+      t.byCurrency[a.currency] = (t.byCurrency[a.currency] ?? 0) + v.base;
+    }
+    t.byCategory[a.category_id] = (t.byCategory[a.category_id] ?? 0) + v.base;
+  }
+  t.netWorth = t.assets - t.liabilities;
+  return t;
+}
+
+/** All dates that carry a valuation or a rate, ascending. */
+export function allDates(data: Data): string[] {
+  const s = new Set<string>();
+  for (const l of Object.values(data.valuations)) for (const v of l) s.add(v.date);
+  for (const l of Object.values(data.rates)) for (const r of l) s.add(r.date);
+  return [...s].sort();
+}
+
+export function latestDate(data: Data): string | null {
+  let m: string | null = null;
+  for (const l of Object.values(data.valuations)) for (const v of l) if (!m || v.date > m) m = v.date;
+  return m;
+}
+
+export function series(data: Data, from: string | null, to: string, pick: (t: Totals) => number, filter?: (a: Asset) => boolean) {
+  const dates = allDates(data).filter((d) => (!from || d >= from) && d <= to);
+  if (!dates.length || dates[dates.length - 1] !== to) dates.push(to);
+  return dates.map((d) => ({ date: d, value: pick(totalsOn(data, d, filter)) }));
+}
+
+/** Days between two ISO dates. */
+export function daysBetween(a: string, b: string) {
+  return Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+}
