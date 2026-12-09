@@ -55,7 +55,7 @@ export default function Assets() {
         <div className="sp" />
         <label className="pill" style={{ width: 280 }}>
           <Icon name="search" size={16} color="#9CA3AF" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name, bank, account no…" style={{ border: "none", outline: "none", flex: 1, background: "transparent" }} />
+          <input value={q} data-nav-start onChange={(e) => setQ(e.target.value)} placeholder="Search name, bank, account no…" style={{ border: "none", outline: "none", flex: 1, background: "transparent" }} />
           {q && <button onClick={() => setQ("")}><Icon name="x" size={14} /></button>}
         </label>
         <div className="seg">
@@ -101,7 +101,7 @@ export default function Assets() {
               const a = v.asset;
               const ch = change(v);
               return (
-                <div key={a.id} className="card click" style={{ padding: "13px 14px" }} onClick={() => go({ name: "asset", id: a.id })}>
+                <div key={a.id} className="card click" data-nav tabIndex={0} style={{ padding: "13px 14px" }} onClick={() => go({ name: "asset", id: a.id })}>
                   <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
                     <AssetIcon data={data} asset={a} size={32} />
                     <div style={{ flex: 1, minWidth: 0 }}>
@@ -138,7 +138,7 @@ export default function Assets() {
                 ...items.map((v) => {
                   const a = v.asset, ch = change(v);
                   return (
-                    <tr key={a.id} className="rowlink" onClick={() => go({ name: "asset", id: a.id })}>
+                    <tr key={a.id} className="rowlink" data-nav tabIndex={0} onClick={() => go({ name: "asset", id: a.id })}>
                       <td><span style={{ display: "flex", gap: 10, alignItems: "center", minWidth: 0 }}><AssetIcon data={data} asset={a} size={26} /><b style={{ fontWeight: 600 }}>{a.name}</b>{a.currency !== base && <span className="chip blue" style={{ fontSize: 10.5, padding: "2px 6px" }}>{a.currency}</span>}{a.status === "closed" && <span className="chip g" style={{ fontSize: 10.5 }}>Closed</span>}</span></td>
                       <td style={{ color: "#4B5563" }}>{typeOf(data, a)?.name}</td>
                       <td style={{ color: "#4B5563", maxWidth: 220 }} className="ellipsis">{a.institution}</td>

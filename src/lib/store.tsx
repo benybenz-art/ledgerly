@@ -17,6 +17,8 @@ export interface Ctx {
   hidden: boolean;
   setHidden: (h: boolean) => void;
   go: (r: Route) => void;
+  /** Return to the previous screen (Esc). */
+  back: () => void;
   route: Route;
   toast: (msg: string, kind?: "ok" | "error") => void;
   lock: () => void;

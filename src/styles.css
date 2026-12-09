@@ -21,7 +21,10 @@ input, select, textarea { font: inherit; color: inherit; }
 .side .grow { flex: 1; }
 .secure { background: #13233a; border-radius: 12px; padding: 14px; font-size: 12px; line-height: 1.5; color: #9fb0c8; }
 .secure b { color: #6ee7b7; display: flex; gap: 6px; align-items: center; font-size: 12.5px; margin-bottom: 4px; }
-.main { flex: 1; padding: 26px 34px 34px; overflow: auto; display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.main { flex: 1; padding: 26px 34px 34px; overflow: auto; display: flex; flex-direction: column; gap: 20px; min-width: 0; outline: none; }
+/* Sections keep their full height so long lists scroll with the page instead of being cut off. */
+.main > * { flex-shrink: 0; }
+[data-nav]:focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; }
 .top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .top h1 { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
 .sub { color: #6b7280; font-size: 13.5px; margin-top: 3px; }

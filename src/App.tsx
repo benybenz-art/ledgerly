@@ -23,7 +23,21 @@ export default function App() {
   const [data, setData] = useState<Data | null>(null);
   const [asOf, setAsOf] = useState(today());
   const [hidden, setHiddenState] = useState(false);
-  const [route, setRoute] = useState<Route>({ name: "overview" });
+  const [route, setRouteState] = useState<Route>({ name: "overview" });
+  const history = useRef<Route[]>([]);
+  const routeRef = useRef(route);
+  routeRef.current = route;
+  const mainRef = useRef<HTMLElement>(null);
+  const setRoute = useCallback((r: Route) => {
+    if (JSON.stringify(r) === JSON.stringify(routeRef.current)) return;
+    history.current = [...history.current, routeRef.current].slice(-50);
+    setRouteState(r);
+  }, []);
+  const back = useCallback(() => {
+    const prev = history.current.pop();
+    if (prev) setRouteState(prev);
+    else if (routeRef.current.name !== "overview") setRouteState({ name: "overview" });
+  }, []);
   const [toastMsg, setToast] = useState<{ msg: string; kind: string } | null>(null);
   const [lastBackup, setLastBackup] = useState<string | null>(null);
   const toastTimer = useRef<number>(0);
@@ -57,7 +71,8 @@ export default function App() {
     const d = await loadAll();
     setData(d);
     setAsOf(latestDate(d) ?? today());
-    setRoute({ name: "overview" });
+    history.current = [];
+    setRouteState({ name: "overview" });
     setPhase("open");
     const b = await backend();
     if (b.isDesktop) {
@@ -103,6 +118,63 @@ export default function App() {
     };
   }, [phase, data?.settings.auto_lock_minutes, lock]);
 
+  // Keyboard: Esc goes back to the previous screen; arrow / page keys scroll the page.
+  useEffect(() => {
+    if (phase !== "open") return;
+    const scrollKeys: Record<string, (m: HTMLElement) => number> = {
+      ArrowDown: () => 48, ArrowUp: () => -48,
+      PageDown: (m) => m.clientHeight * 0.85, PageUp: (m) => -m.clientHeight * 0.85,
+      Home: (m) => -m.scrollHeight, End: (m) => m.scrollHeight,
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (document.querySelector(".overlay")) return; // an open dialog handles its own keys
+      const el = document.activeElement as HTMLElement | null;
+      const typing = !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (typing) { el!.blur(); mainRef.current?.focus({ preventScroll: true }); return; }
+        back();
+        return;
+      }
+      const m = mainRef.current;
+      // Lists: items marked data-nav move with the up/down arrows and open with Enter.
+      if (m && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter") && el && (el.hasAttribute("data-nav") || (el.hasAttribute("data-nav-start") && e.key === "ArrowDown"))) {
+        const items = [...m.querySelectorAll<HTMLElement>("[data-nav]")];
+        if (e.key === "Enter") {
+          if (el.hasAttribute("data-nav")) { e.preventDefault(); el.click(); }
+          return;
+        }
+        const i = items.indexOf(el);
+        const next = items[i < 0 ? 0 : Math.min(items.length - 1, Math.max(0, i + (e.key === "ArrowDown" ? 1 : -1)))];
+        if (next) {
+          e.preventDefault();
+          if (i === 0 && e.key === "ArrowUp") {
+            const start = m.querySelector<HTMLElement>("[data-nav-start]");
+            if (start) { start.focus(); return; }
+          }
+          next.focus({ preventScroll: true });
+          next.scrollIntoView({ block: "nearest" });
+        }
+        return;
+      }
+      if (m && scrollKeys[e.key] && (!el || el === document.body || el === m || el.closest(".side"))) {
+        e.preventDefault();
+        m.focus({ preventScroll: true });
+        m.scrollBy({ top: scrollKeys[e.key](m) });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [phase, back]);
+
+  // Put keyboard focus on the page after moving between screens, so arrow keys scroll it.
+  useEffect(() => {
+    const m = mainRef.current;
+    const el = document.activeElement as HTMLElement | null;
+    if (m && (!el || el === document.body || el.closest(".side"))) m.focus({ preventScroll: true });
+  }, [route]);
+
   const setHidden = (h: boolean) => {
     setFmtHidden(h);
     setHiddenState(h);
@@ -122,7 +194,7 @@ export default function App() {
   const active = route.name === "asset" ? "assets" : route.name;
 
   return (
-    <AppCtx.Provider value={{ data, reload, asOf, setAsOf, hidden, setHidden, go: setRoute, route, toast, lock, isDesktop }}>
+    <AppCtx.Provider value={{ data, reload, asOf, setAsOf, hidden, setHidden, go: setRoute, back, route, toast, lock, isDesktop }}>
       <div className="app">
         <aside className="side">
           <div className="brand"><div className="logo"><Icon name="trend" size={18} color="#fff" stroke={2.2} /></div>Ledgerly</div>
@@ -138,7 +210,7 @@ export default function App() {
           </div>
           <button className="nav" style={{ marginTop: 8 }} onClick={lock}><Icon name="lock" />Lock now</button>
         </aside>
-        <main className="main" key={route.name + ("id" in route ? route.id : "")}>
+        <main className="main" ref={mainRef} tabIndex={-1} key={route.name + ("id" in route ? route.id : "")}>
           {route.name === "overview" && <Overview />}
           {route.name === "assets" && <Assets />}
           {route.name === "asset" && <AssetDetail id={route.id} />}

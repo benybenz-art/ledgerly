@@ -56,6 +56,27 @@ export default function UpdateValues() {
     return () => window.removeEventListener("keydown", k);
   }, []);
 
+  // Esc: close the side panel first; with unsaved values, ask for a second Esc before leaving.
+  const escState = useRef({ sel, unsaved: false, armed: 0 });
+  escState.current.sel = sel;
+  escState.current.unsaved = Object.values(entries).some((e) => e.amount || e.note || e.date) || Object.values(rates).some((r) => r);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || document.querySelector(".overlay")) return;
+      const el = document.activeElement as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT")) return;
+      const st = escState.current;
+      if (st.sel) { e.preventDefault(); setSel(null); return; }
+      if (st.unsaved && Date.now() - st.armed > 4000) {
+        e.preventDefault();
+        st.armed = Date.now();
+        toast("You have values that aren't saved. Press Esc again to leave without saving.", "error");
+      }
+    };
+    window.addEventListener("keydown", k, true);
+    return () => window.removeEventListener("keydown", k, true);
+  }, [toast]);
+
   const dateOf = (id: string) => entries[id]?.date ?? stmtDate;
   const isDone = (id: string) => parseMoney(entries[id]?.amount ?? "") != null;
   const institutions = useMemo(() => {
@@ -189,7 +210,7 @@ export default function UpdateValues() {
             <label style={{ display: "flex", alignItems: "center", gap: 10, height: 40, border: "1px solid #E5E7EB", borderRadius: 10, padding: "0 12px" }}>
               <Icon name="search" size={16} color="#9CA3AF" />
               <input ref={searchRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Jump to an asset: type a name, bank or account number (dashes not needed)"
-                onKeyDown={(e) => { if (e.key === "Enter" && list[0]) { setSel(list[0].id); rowRefs.current[list[0].id]?.focus(); } }}
+                onKeyDown={(e) => { if ((e.key === "Enter" || e.key === "ArrowDown") && list[0]) { e.preventDefault(); setSel(list[0].id); rowRefs.current[list[0].id]?.focus(); } }}
                 style={{ border: "none", outline: "none", flex: 1, fontSize: 13.5 }} />
               {q ? <button onClick={() => setQ("")}><Icon name="x" size={14} /></button> : <span className="kbd">Ctrl K</span>}
             </label>
@@ -258,7 +279,7 @@ export default function UpdateValues() {
           <MoneyInput className="input sm" currency={a.currency} value={e?.amount ?? ""} placeholder="No change" inputRef={(el) => { rowRefs.current[a.id] = el; }}
             onFocus={() => setSel(a.id)}
             onChange={(v) => setEntry(a.id, { amount: v })}
-            onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === "ArrowDown") { ev.preventDefault(); focusNext(a.id); } if (ev.key === "ArrowUp") { ev.preventDefault(); focusNext(a.id, -1); } }} />
+            onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === "ArrowDown") { ev.preventDefault(); focusNext(a.id); } if (ev.key === "ArrowUp") { ev.preventDefault(); if (list[0]?.id === a.id) searchRef.current?.focus(); else focusNext(a.id, -1); } }} />
         </div>
         <span style={{ width: 66, textAlign: "center" }}>{p != null && <span className={"chip " + ((p >= 0) !== liab ? "up" : "dn")} style={{ fontSize: 11.5, padding: "3px 6px", ...(Math.abs(p) > warnPct ? { outline: "1.5px solid #F59E0B" } : {}) }} title={Math.abs(p) > warnPct ? `Big change (over ${warnPct}%). Typo?` : ""}>{p >= 0 ? "▲" : "▼"} {Math.abs(p).toFixed(1)}%</span>}</span>
         <span style={{ width: 60, textAlign: "right", fontSize: 12, color: e?.date ? "#2563EB" : "#6B7280", fontWeight: e?.date ? 600 : 400 }}>{n != null ? fmtDate(dateOf(a.id), false) : "—"}</span>
