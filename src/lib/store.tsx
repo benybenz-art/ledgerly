@@ -1,0 +1,27 @@
+import { createContext, useContext } from "react";
+import type { Data } from "./types";
+
+export type Route =
+  | { name: "overview" }
+  | { name: "assets" }
+  | { name: "asset"; id: string }
+  | { name: "update" }
+  | { name: "reports" }
+  | { name: "settings"; tab?: string };
+
+export interface Ctx {
+  data: Data;
+  reload: () => Promise<void>;
+  asOf: string;
+  setAsOf: (d: string) => void;
+  hidden: boolean;
+  setHidden: (h: boolean) => void;
+  go: (r: Route) => void;
+  route: Route;
+  toast: (msg: string, kind?: "ok" | "error") => void;
+  lock: () => void;
+  isDesktop: boolean;
+}
+
+export const AppCtx = createContext<Ctx>(null as any);
+export const useApp = () => useContext(AppCtx);

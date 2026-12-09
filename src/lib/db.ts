@@ -182,3 +182,8 @@ export function b64decode(b64: string): Uint8Array {
   for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
   return out;
 }
+
+/** Tests only: plug in a backend directly. */
+export function setBackendForTests(b: Backend) {
+  backendP = Promise.resolve(b);
+}

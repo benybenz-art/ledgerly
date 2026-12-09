@@ -1,0 +1,160 @@
+import { useMemo, useState } from "react";
+import { useApp } from "../lib/store";
+import { totalsOn, series, valueOf, daysBetween } from "../lib/valuation";
+import { money, compact, fmtDate, pct } from "../lib/format";
+import { Icon } from "../components/Icon";
+import { LineChart, Donut, Sparkline, PALETTE } from "../components/Charts";
+import { AssetIcon, Empty } from "../components/ui";
+import ImportDialog from "./ImportDialog";
+import AssetForm from "./AssetForm";
+
+function shift(date: string, months: number) {
+  const d = new Date(date + "T00:00:00Z");
+  d.setUTCMonth(d.getUTCMonth() + months);
+  return d.toISOString().slice(0, 10);
+}
+
+export default function Overview() {
+  const { data, asOf, setAsOf, hidden, setHidden, go } = useApp();
+  const [range, setRange] = useState<"3M" | "YTD" | "1Y" | "All">("YTD");
+  const [split, setSplit] = useState<"type" | "category" | "currency">("type");
+  const [importing, setImporting] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const base = data.settings.base_currency;
+
+  const t = useMemo(() => totalsOn(data, asOf), [data, asOf]);
+  const from = range === "All" ? null : range === "YTD" ? asOf.slice(0, 4) + "-01-01" : shift(asOf, range === "3M" ? -3 : -12);
+  const pts = useMemo(() => series(data, from, asOf, (x) => x.netWorth), [data, from, asOf]);
+  const prevDate = pts.length > 1 ? pts[pts.length - 2].date : null;
+  const prev = prevDate ? totalsOn(data, prevDate) : null;
+  const first = pts.length > 1 ? pts[0] : null;
+
+  const parts = useMemo(() => {
+    const src = split === "type" ? t.byType : split === "currency" ? t.byCurrency : Object.fromEntries(Object.entries(t.byCategory).filter(([id]) => !data.categories.find((c) => c.id === id)?.is_liability));
+    const name = (k: string) => (split === "type" ? data.types.find((x) => x.id === k)?.name ?? "Other" : split === "category" ? data.categories.find((x) => x.id === k)?.name ?? k : k);
+    return Object.entries(src).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v], i) => ({ label: name(k), value: v, color: PALETTE[i % PALETTE.length] }));
+  }, [t, split, data]);
+
+  const stale = useMemo(() => {
+    const out: { a: (typeof data.assets)[0]; when: string | null; days: number }[] = [];
+    for (const a of data.assets) {
+      if (a.status === "closed") continue;
+      const v = valueOf(data, a, asOf);
+      if (v.status === "not_acquired" || v.status === "closed") continue;
+      const days = v.valuedOn ? daysBetween(v.valuedOn, asOf) : 99999;
+      if (days > (data.settings.stale_days || 60)) out.push({ a, when: v.valuedOn, days });
+    }
+    return out.sort((x, y) => y.days - x.days);
+  }, [data, asOf]);
+
+  const dialogs = (
+    <>
+      {importing && <ImportDialog onClose={() => setImporting(false)} />}
+      {adding && <AssetForm onClose={() => setAdding(false)} />}
+    </>
+  );
+  if (!data.assets.length)
+    return (
+      <>
+        {dialogs}
+        <div className="top"><div><h1>Welcome to Ledgerly</h1><div className="sub">Let's bring in your assets.</div></div></div>
+        <div className="card">
+          <Empty icon="upload" title="Start from your Excel tracker">
+            <div style={{ maxWidth: 460, lineHeight: 1.6 }}>Import your existing workbook (Assets, Value History and Real Properties tabs). You'll see a preview and a total check before anything is saved.</div>
+            <div style={{ display: "flex", gap: 10, marginTop: 8 }}>
+              <button className="btn" onClick={() => setImporting(true)}><Icon name="upload" size={16} color="#fff" /> Import Excel file</button>
+              <button className="pill" onClick={() => setAdding(true)}><Icon name="plus" size={16} /> Add an asset by hand</button>
+            </div>
+          </Empty>
+        </div>
+      </>
+    );
+
+  const catCards = data.categories.filter((c) => t.byCategory[c.id] != null || data.assets.some((a) => a.category_id === c.id));
+  const hour = new Date().getHours();
+  return (
+    <>
+      {dialogs}
+      <div className="top">
+        <div><h1>Good {hour < 12 ? "morning" : hour < 18 ? "afternoon" : "evening"}</h1><div className="sub">Here's where your wealth stands as of {fmtDate(asOf)}</div></div>
+        <div className="sp" />
+        <label className="pill" title="Show values as of this date"><Icon name="cal" size={16} /> As of <input type="date" value={asOf} onChange={(e) => e.target.value && setAsOf(e.target.value)} style={{ border: "none", outline: "none", fontWeight: 600, background: "transparent" }} /></label>
+        <button className="iconbtn" title={hidden ? "Show amounts" : "Hide amounts"} onClick={() => setHidden(!hidden)}><Icon name={hidden ? "eyeoff" : "eye"} /></button>
+        <button className="btn" onClick={() => go({ name: "update" })}><Icon name="edit" size={16} color="#fff" /> Update values</button>
+      </div>
+
+      <div className="row" style={{ alignItems: "stretch", flexWrap: "wrap" }}>
+        <div className="card" style={{ flex: "1.65 1 520px", padding: "22px 24px" }}>
+          <div style={{ display: "flex", alignItems: "flex-start" }}>
+            <div style={{ flex: 1 }}>
+              <div className="lbl">Total net worth</div>
+              <div className="big">{money(t.netWorth, base)}</div>
+              <div style={{ display: "flex", gap: 10, marginTop: 10, alignItems: "center", flexWrap: "wrap" }}>
+                {prev && <><span className={"chip " + (t.netWorth >= prev.netWorth ? "up" : "dn")}>{t.netWorth >= prev.netWorth ? "▲" : "▼"} {money(Math.abs(t.netWorth - prev.netWorth), base)} ({Math.abs(((t.netWorth - prev.netWorth) / (prev.netWorth || 1)) * 100).toFixed(2)}%)</span><span className="mut" style={{ fontSize: 13 }}>since {fmtDate(prevDate, false)}</span></>}
+                {first && first.date !== prevDate && <><span className={"chip " + (t.netWorth >= first.value ? "up" : "dn")} style={{ marginLeft: 6 }}>{t.netWorth >= first.value ? "▲" : "▼"} {money(Math.abs(t.netWorth - first.value), base)} ({Math.abs(((t.netWorth - first.value) / (first.value || 1)) * 100).toFixed(1)}%)</span><span className="mut" style={{ fontSize: 13 }}>since {fmtDate(first.date)}</span></>}
+              </div>
+              {t.liabilities > 0 && <div className="mut" style={{ fontSize: 12.5, marginTop: 8 }}>Assets {money(t.assets, base)} − liabilities {money(t.liabilities, base)}</div>}
+              {t.missingRates.length > 0 && <div className="chip warn" style={{ marginTop: 8 }}><Icon name="alert" size={13} /> No exchange rate for {t.missingRates.join(", ")}: those assets are left out. Add a rate in Update values or Settings.</div>}
+            </div>
+            <div className="seg">{(["3M", "YTD", "1Y", "All"] as const).map((r) => <button key={r} className={range === r ? "on" : ""} onClick={() => setRange(r)}>{r}</button>)}</div>
+          </div>
+          <div style={{ marginTop: 8 }}><LineChart points={pts} currency={base} /></div>
+        </div>
+
+        <div className="card" style={{ flex: "1 1 380px" }}>
+          <div style={{ display: "flex", alignItems: "center" }}>
+            <h3 style={{ flex: 1 }}>Where it sits</h3>
+            <div className="seg">{(["type", "category", "currency"] as const).map((s) => <button key={s} className={split === s ? "on" : ""} onClick={() => setSplit(s)}>{s[0].toUpperCase() + s.slice(1)}</button>)}</div>
+          </div>
+          <div style={{ display: "flex", gap: 18, alignItems: "center", marginTop: 16 }}>
+            <Donut parts={parts}><div><div className="mut" style={{ fontSize: 11.5 }}>{t.counted} assets</div><div style={{ fontWeight: 700, fontSize: 17 }}>{compact(t.assets, base)}</div></div></Donut>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              {parts.slice(0, 11).map((p) => (
+                <div key={p.label} style={{ display: "flex", alignItems: "center", gap: 9, fontSize: 13, padding: "4px 0" }}>
+                  <span style={{ width: 9, height: 9, borderRadius: 3, background: p.color, flex: "none" }} />
+                  <span className="ellipsis" style={{ flex: 1, color: "#374151" }}>{p.label}</span>
+                  <b style={{ fontWeight: 600 }}>{((p.value / (t.assets || 1)) * 100).toFixed(1)}%</b>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="row" style={{ flexWrap: "wrap" }}>
+        {catCards.map((c) => {
+          const v = t.byCategory[c.id] ?? 0;
+          const pv = prev?.byCategory[c.id];
+          const sp = series(data, from, asOf, (x) => x.byCategory[c.id] ?? 0);
+          const n = data.assets.filter((a) => a.category_id === c.id && a.status === "active").length;
+          return (
+            <div key={c.id} className="card click" style={{ flex: "1 1 220px", padding: "18px 20px" }} onClick={() => go({ name: "assets" })}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <div className="ico" style={{ width: 34, height: 34, borderRadius: 10, background: c.color + "14", color: c.color }}><Icon name={c.icon} size={18} /></div>
+                <div className="lbl" style={{ flex: 1 }}>{c.name}</div>
+                {pv != null && pv !== 0 && <span className={"chip " + ((v - pv >= 0) !== !!c.is_liability ? "up" : "dn")}>{pct(((v - pv) / pv) * 100, Math.abs((v - pv) / pv) < 0.01 ? 2 : 1)}</span>}
+              </div>
+              <div style={{ fontSize: 26, fontWeight: 700, letterSpacing: "-.02em", marginTop: 12 }}>{c.is_liability ? "−" : ""}{money(v, base)}</div>
+              <div className="mut" style={{ fontSize: 12.5, marginTop: 3 }}>{n} {n === 1 ? "item" : "items"}</div>
+              <div style={{ marginTop: 14 }}><Sparkline values={sp.map((p) => p.value)} width={220} height={56} /></div>
+            </div>
+          );
+        })}
+        <div className="card" style={{ flex: "1.4 1 320px", padding: "16px 20px" }}>
+          <div style={{ display: "flex", alignItems: "center" }}><h3 style={{ flex: 1 }}>Needs a fresh value</h3><span className="mut" style={{ fontSize: 12.5 }}>{stale.length} items</span></div>
+          {stale.length === 0 && <div className="mut" style={{ fontSize: 13, padding: "18px 0" }}>Everything has a value from the last {data.settings.stale_days || 60} days.</div>}
+          {stale.slice(0, 4).map(({ a, when, days }) => (
+            <div key={a.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 0", borderTop: "1px solid #F1F2F4" }}>
+              <AssetIcon data={data} asset={a} size={34} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="ellipsis" style={{ fontSize: 13.5, fontWeight: 600 }}>{a.name}</div>
+                <div className="mut" style={{ fontSize: 12.5 }}>{when ? `Last value ${fmtDate(when)} · ${days < 45 ? days + " days" : Math.round(days / 30.4) + " months"} old` : "No value yet"}</div>
+              </div>
+              <button className="btn ghost" style={{ fontSize: 12.5 }} onClick={() => go({ name: "asset", id: a.id })}>Update</button>
+            </div>
+          ))}
+        </div>
+      </div>
+    </>
+  );
+}

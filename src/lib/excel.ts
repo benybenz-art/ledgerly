@@ -1,6 +1,7 @@
 // Excel import (your existing workbook, or a Ledgerly export) and export.
 // Everything runs inside the app; files never leave the computer.
 import ExcelJS from "exceljs";
+import JSZip from "jszip";
 import type { Data, Asset } from "./types";
 import type { Stmt } from "./db";
 import { valueOf, totalsOn, isLiability } from "./valuation";
@@ -80,10 +81,31 @@ const sheet = (wb: ExcelJS.Workbook, name: string) => wb.worksheets.find((w) => 
 
 export async function readPlan(buffer: ArrayBuffer): Promise<ImportPlan> {
   const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
+  await wb.xlsx.load(await stripDrawings(buffer));
   if (sheet(wb, "Valuations") && sheet(wb, "Assets")) return readLedgerly(wb);
   if (sheet(wb, "Assets") || sheet(wb, "Value History") || sheet(wb, "Real Properties")) return readWorkbook(wb);
   throw new Error("This file doesn't look like your asset tracker workbook or a Ledgerly export. Expected sheets named Assets, Value History or Real Properties.");
+}
+
+/** Charts, pictures and table definitions are not needed for import and trip up the Excel reader, so drop them first. */
+async function stripDrawings(buffer: ArrayBuffer): Promise<ArrayBuffer> {
+  const zip = await JSZip.loadAsync(buffer);
+  for (const name of Object.keys(zip.files)) {
+    if (/^xl\/(drawings|charts|media|tables)\//.test(name)) zip.remove(name);
+    else if (/^xl\/worksheets\/sheet[^/]*\.xml$/.test(name)) {
+      const xml = await zip.file(name)!.async("string");
+      zip.file(name, xml.replace(/<drawing [^>]*\/>/g, "").replace(/<legacyDrawing [^>]*\/>/g, "").replace(/<tableParts[\s\S]*?<\/tableParts>/g, "").replace(/<tableParts [^>]*\/>/g, ""));
+    } else if (/^xl\/worksheets\/_rels\/.*\.rels$/.test(name)) {
+      const xml = await zip.file(name)!.async("string");
+      zip.file(name, xml.replace(/<Relationship [^>]*Type="[^"]*\/(drawing|vmlDrawing|table)"[^>]*\/>/g, ""));
+    }
+  }
+  const ct = zip.file("[Content_Types].xml");
+  if (ct) {
+    const xml = await ct.async("string");
+    zip.file("[Content_Types].xml", xml.replace(/<Override [^>]*PartName="\/xl\/(drawings|charts|tables)\/[^"]*"[^>]*\/>/g, ""));
+  }
+  return zip.generateAsync({ type: "arraybuffer" });
 }
 
 function emptyPlan(source: ImportPlan["source"]): ImportPlan {
@@ -242,14 +264,9 @@ function readLedgerly(wb: ExcelJS.Workbook): ImportPlan {
     const g = (k: string) => (m[k] ? row.getCell(m[k]).value : null);
     const code = str(g("asset id"));
     if (!code) continue;
-    const fields: Record<string, string> = {};
-    for (const [k, c] of fieldCols) {
-      const v = str(row.getCell(c).value);
-      if (v) fields[k.slice(7).replace(/^./, (x) => x)] = v;
-    }
     // keep the original capitalisation of field labels
     const fixed: Record<string, string> = {};
-    for (const [k, c] of fieldCols) {
+    for (const [, c] of fieldCols) {
       const label = str(as.getRow(1).getCell(c).value).slice(7);
       const v = str(row.getCell(c).value);
       if (v) fixed[label] = v;

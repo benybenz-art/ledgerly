@@ -5,3 +5,4 @@ src-tauri/gen
 *.ledgerly
 test-results
 src-tauri/gen/schemas
+*.tsbuildinfo
