@@ -7,7 +7,9 @@ export type Route =
   | { name: "asset"; id: string }
   | { name: "update" }
   | { name: "reports" }
-  | { name: "settings"; tab?: string };
+  | { name: "settings"; tab?: string }
+  | { name: "reminders" }
+  | { name: "insurance"; id?: string };
 
 export interface Ctx {
   data: Data;

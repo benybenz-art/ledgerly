@@ -99,6 +99,16 @@ export default function AssetForm({ asset, onClose, onSaved }: { asset?: Asset; 
         {fields.map((f) => (
           <div className="field" key={f.id}><label>{f.label}</label><input className="input" type={f.kind === "date" ? "date" : "text"} inputMode={f.kind === "number" ? "decimal" : undefined} value={fv[f.id] ?? ""} onChange={(e) => setFv((x) => ({ ...x, [f.id]: e.target.value }))} /></div>
         ))}
+        <div className="field"><label>Owner</label>
+          <select className="input" value={a.owner_id ?? "me"} onChange={(e) => setA((x) => ({ ...x, owner_id: e.target.value === "me" ? null : e.target.value }))}>
+            {data.owners.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+          </select>
+          {data.owners.length < 2 && <span className="mut" style={{ fontSize: 12 }}>Add Joint or a corporation in Settings → Owners.</span>}
+        </div>
+        <div className="field"><label>Ownership share (%)</label>
+          <input className="input" inputMode="decimal" placeholder="100" value={a.owner_share ?? ""} onChange={(e) => { const n = parseFloat(e.target.value); setA((x) => ({ ...x, owner_share: e.target.value === "" || !Number.isFinite(n) ? null : Math.max(0, Math.min(100, n)) })); }} />
+          <span className="mut" style={{ fontSize: 12 }}>Totals count only your share, e.g. 50 for a property you own half of.</span>
+        </div>
         <div className="field"><label>Acquired on (optional)</label><input className="input" type="date" value={a.acquired_on ?? ""} onChange={(e) => set("acquired_on", e.target.value)} /></div>
         <div className="field"><label>{cat?.is_liability ? "Original amount (optional)" : "Purchase price (optional)"}</label><MoneyInput value={cost} onChange={setCost} currency={a.currency} /></div>
         {!asset && (

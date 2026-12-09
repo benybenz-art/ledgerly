@@ -62,31 +62,59 @@ export function isLiability(data: Data, a: Asset) {
   return !!data.categories.find((c) => c.id === a.category_id)?.is_liability;
 }
 
+/** Owner of an asset; assets with no owner belong to "Personal". */
+export function ownerOf(data: Data, a: Asset) {
+  return data.owners.find((o) => o.id === (a.owner_id || "me")) ?? data.owners[0] ?? null;
+}
+/** The part of an asset that is yours: its ownership share (100% unless set). */
+export function shareOf(a: Asset) {
+  const s = a.owner_share;
+  return s == null || !(s > 0) ? 1 : Math.min(s, 100) / 100;
+}
+/** Whether an asset counts in net worth: owners can be shown separately (for example a corporation). */
+export function countsInNetWorth(data: Data, a: Asset) {
+  const o = ownerOf(data, a);
+  return !o || !!o.in_net_worth;
+}
+
+export interface TotalsOptions {
+  /** Include owners that are set to be kept out of net worth. */
+  allOwners?: boolean;
+  /** Count full values instead of the ownership share. */
+  fullValue?: boolean;
+}
+
 export interface Totals {
   assets: number; liabilities: number; netWorth: number;
-  byCategory: Record<string, number>; byType: Record<string, number>; byCurrency: Record<string, number>;
+  byCategory: Record<string, number>; byType: Record<string, number>; byCurrency: Record<string, number>; byOwner: Record<string, number>;
   counted: number; missingRates: string[];
 }
 
-export function totalsOn(data: Data, date: string, filter?: (a: Asset) => boolean): Totals {
-  const t: Totals = { assets: 0, liabilities: 0, netWorth: 0, byCategory: {}, byType: {}, byCurrency: {}, counted: 0, missingRates: [] };
+export function totalsOn(data: Data, date: string, filter?: (a: Asset) => boolean, opts: TotalsOptions = {}): Totals {
+  const t: Totals = { assets: 0, liabilities: 0, netWorth: 0, byCategory: {}, byType: {}, byCurrency: {}, byOwner: {}, counted: 0, missingRates: [] };
   for (const a of data.assets) {
     if (filter && !filter(a)) continue;
+    if (!opts.allOwners && !countsInNetWorth(data, a)) continue;
     const v = valueOf(data, a, date);
     if (v.amount == null) continue;
     if (v.base == null) {
       if (!t.missingRates.includes(a.currency)) t.missingRates.push(a.currency);
       continue;
     }
+    const amt = opts.fullValue ? v.base : v.base * shareOf(a);
     t.counted++;
-    if (isLiability(data, a)) t.liabilities += v.base;
-    else {
-      t.assets += v.base;
+    const owner = a.owner_id || "me";
+    if (isLiability(data, a)) {
+      t.liabilities += amt;
+      t.byOwner[owner] = (t.byOwner[owner] ?? 0) - amt;
+    } else {
+      t.assets += amt;
       const type = a.type_id ?? "none";
-      t.byType[type] = (t.byType[type] ?? 0) + v.base;
-      t.byCurrency[a.currency] = (t.byCurrency[a.currency] ?? 0) + v.base;
+      t.byType[type] = (t.byType[type] ?? 0) + amt;
+      t.byCurrency[a.currency] = (t.byCurrency[a.currency] ?? 0) + amt;
+      t.byOwner[owner] = (t.byOwner[owner] ?? 0) + amt;
     }
-    t.byCategory[a.category_id] = (t.byCategory[a.category_id] ?? 0) + v.base;
+    t.byCategory[a.category_id] = (t.byCategory[a.category_id] ?? 0) + amt;
   }
   t.netWorth = t.assets - t.liabilities;
   return t;
@@ -106,10 +134,10 @@ export function latestDate(data: Data): string | null {
   return m;
 }
 
-export function series(data: Data, from: string | null, to: string, pick: (t: Totals) => number, filter?: (a: Asset) => boolean) {
+export function series(data: Data, from: string | null, to: string, pick: (t: Totals) => number, filter?: (a: Asset) => boolean, opts?: TotalsOptions) {
   const dates = allDates(data).filter((d) => (!from || d >= from) && d <= to);
   if (!dates.length || dates[dates.length - 1] !== to) dates.push(to);
-  return dates.map((d) => ({ date: d, value: pick(totalsOn(data, d, filter)) }));
+  return dates.map((d) => ({ date: d, value: pick(totalsOn(data, d, filter, opts)) }));
 }
 
 /** Days between two ISO dates. */

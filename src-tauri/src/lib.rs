@@ -334,7 +334,8 @@ fn db_batch(state: State<AppState>, statements: Vec<Stmt>) -> CmdResult<usize> {
 fn attachment_put(
     state: State<AppState>,
     id: String,
-    asset_id: String,
+    asset_id: Option<String>,
+    policy_id: Option<String>,
     name: String,
     kind: String,
     mime: String,
@@ -345,8 +346,8 @@ fn attachment_put(
     let data = B64.decode(data_b64).map_err(err)?;
     conn!(v)
         .execute(
-            "INSERT INTO attachments (id, asset_id, name, kind, mime, size, doc_date, data, added_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8, datetime('now'))",
-            rusqlite::params![id, asset_id, name, kind, mime, data.len() as i64, doc_date, data],
+            "INSERT INTO attachments (id, asset_id, policy_id, name, kind, mime, size, doc_date, data, added_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9, datetime('now'))",
+            rusqlite::params![id, asset_id, policy_id, name, kind, mime, data.len() as i64, doc_date, data],
         )
         .map_err(err)?;
     Ok(())
@@ -480,6 +481,21 @@ fn file_write(path: String, data_b64: String) -> CmdResult<()> {
     fs::write(path, bytes).map_err(err)
 }
 
+/// Open a prepared email in the person's own mail app. Only mailto: links are accepted.
+#[tauri::command]
+fn open_mail(url: String) -> CmdResult<()> {
+    if !url.starts_with("mailto:") || url.contains('\n') || url.contains('\r') {
+        return Err("Not an email link.".into());
+    }
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(&url).spawn();
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", &url]).spawn();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let r = std::process::Command::new("xdg-open").arg(&url).spawn();
+    r.map(|_| ()).map_err(err)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -503,6 +519,7 @@ pub fn run() {
             db_batch,
             attachment_put,
             attachment_get,
+            open_mail,
             backup_now,
             backup_list,
             backup_restore,

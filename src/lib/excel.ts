@@ -4,7 +4,7 @@ import ExcelJS from "exceljs";
 import JSZip from "jszip";
 import type { Data, Asset } from "./types";
 import type { Stmt } from "./db";
-import { valueOf, totalsOn, isLiability } from "./valuation";
+import { valueOf, totalsOn, isLiability, ownerOf } from "./valuation";
 import { assetUpsertStmts, valuationUpsert, rateUpsert } from "./repo";
 import { slug } from "./schema";
 import { uid } from "./format";
@@ -13,6 +13,7 @@ export interface PlanAsset {
   code: string; name: string; category: string; type: string; institution: string; account: string;
   currency: string; notes: string; acquired_on: string | null; acquisition_cost: number | null;
   status?: "active" | "closed"; closed_on?: string | null; fields: Record<string, string>;
+  owner?: string | null; owner_share?: number | null;
 }
 export interface ImportPlan {
   source: "workbook" | "ledgerly";
@@ -301,6 +302,7 @@ function readLedgerly(wb: ExcelJS.Workbook): ImportPlan {
       acquired_on: date(g("acquired on")), acquisition_cost: num(g("acquisition cost")),
       status: str(g("status")).toLowerCase() === "closed" ? "closed" : "active", closed_on: date(g("closed on")),
       fields: fixed,
+      ...(m["owner"] ? { owner: str(g("owner")) || null, owner_share: num(g("ownership %")) } : {}),
     });
   }
   const vs = sheet(wb, "Valuations")!;
@@ -377,6 +379,16 @@ export function planStatements(plan: ImportPlan, data: Data): { stmts: Stmt[]; a
     const cid = catFor(cat);
     for (const t of list) typeFor(cid, t);
   }
+  const ownerIds = new Map(data.owners.map((o) => [o.name.toLowerCase(), o.id]));
+  const ownerFor = (name: string | null | undefined) => {
+    if (!name) return null;
+    const k = name.toLowerCase();
+    if (ownerIds.has(k)) return ownerIds.get(k) === "me" ? null : ownerIds.get(k)!;
+    const id = "o-" + uid().slice(0, 8);
+    stmts.push({ sql: "INSERT INTO owners (id, name, kind, in_net_worth, sort) VALUES (?,?,?,?,?)", params: [id, name, "other", 1, 50] });
+    ownerIds.set(k, id);
+    return id;
+  };
   const byCode = new Map(data.assets.filter((a) => a.code).map((a) => [a.code!.toLowerCase(), a]));
   const idByCode = new Map<string, string>();
   let added = 0, updated = 0;
@@ -388,6 +400,9 @@ export function planStatements(plan: ImportPlan, data: Data): { stmts: Stmt[]; a
       institution: p.institution || null, account_no: p.account || null, currency: p.currency || "PHP",
       acquired_on: p.acquired_on, acquisition_cost: p.acquisition_cost, status: p.status ?? existing?.status ?? "active",
       closed_on: p.closed_on ?? existing?.closed_on ?? null, notes: p.notes || null,
+      // The old workbook has no owners: keep whatever was set in Ledgerly.
+      owner_id: p.owner !== undefined ? ownerFor(p.owner) : existing?.owner_id ?? null,
+      owner_share: p.owner_share !== undefined ? p.owner_share : existing?.owner_share ?? null,
     };
     existing ? updated++ : added++;
     const fv: Record<string, string> = {};
@@ -465,6 +480,7 @@ export async function exportWorkbook(data: Data, asOf: string): Promise<Uint8Arr
     { header: "Asset ID", width: 10 }, { header: "Name", width: 34 }, { header: "Category", width: 18 }, { header: "Type", width: 20 },
     { header: "Institution / Location", width: 30 }, { header: "Account / Title Number", width: 22 }, { header: "Currency", width: 9 },
     { header: "Acquired On", width: 12 }, { header: "Acquisition Cost", width: 16 }, { header: "Status", width: 9 }, { header: "Closed On", width: 12 }, { header: "Notes", width: 30 },
+    { header: "Owner", width: 20 }, { header: "Ownership %", width: 12 },
     ...labels.map((l) => ({ header: "Field: " + l, width: 16 })),
   ];
   head(as);
@@ -474,6 +490,7 @@ export async function exportWorkbook(data: Data, asOf: string): Promise<Uint8Arr
     for (const f of data.fields) if (f.category_id === a.category_id && fv[f.id] != null) byLabel[f.label] = fv[f.id];
     as.addRow([a.code, a.name, cat(a.category_id), typ(a.type_id), a.institution, a.account_no, a.currency,
       a.acquired_on ? new Date(a.acquired_on) : null, a.acquisition_cost, a.status, a.closed_on ? new Date(a.closed_on) : null, a.notes,
+      ownerOf(data, a)?.name ?? "Personal", a.owner_share ?? 100,
       ...labels.map((l) => byLabel[l] ?? null)]);
   }
   as.getColumn(8).numFmt = "yyyy-mm-dd"; as.getColumn(11).numFmt = "yyyy-mm-dd"; as.getColumn(9).numFmt = money;
@@ -503,6 +520,35 @@ export async function exportWorkbook(data: Data, asOf: string): Promise<Uint8Arr
   head(rs);
   for (const [cur, list] of Object.entries(data.rates)) for (const r of list) rs.addRow([new Date(r.date), cur, r.rate]);
   rs.getColumn(1).numFmt = "yyyy-mm-dd";
+
+  // Insurance, reminders, loan payments (for your records; import reads only assets, values and rates)
+  const code = (id: string | null) => (id ? data.assets.find((a) => a.id === id)?.code ?? "" : "");
+  if (data.policies.length) {
+    const ps = wb.addWorksheet("Insurance");
+    ps.columns = [{ header: "Insurer", width: 26 }, { header: "Policy No.", width: 18 }, { header: "Kind", width: 16 }, { header: "Covers (Asset IDs)", width: 22 },
+      { header: "Coverage", width: 16 }, { header: "Currency", width: 9 }, { header: "Premium", width: 14 }, { header: "Paid", width: 12 },
+      { header: "Starts", width: 12 }, { header: "Ends", width: 12 }, { header: "Beneficiary", width: 20 }, { header: "Status", width: 10 }, { header: "Notes", width: 30 }];
+    head(ps);
+    for (const p of data.policies) ps.addRow([p.insurer, p.policy_no, p.kind, p.asset_ids.map(code).join(", "), p.coverage, p.currency, p.premium, p.premium_freq,
+      p.start_date ? new Date(p.start_date) : null, p.end_date ? new Date(p.end_date) : null, p.beneficiary, p.status, p.notes]);
+    ps.getColumn(5).numFmt = money; ps.getColumn(7).numFmt = money; ps.getColumn(9).numFmt = "yyyy-mm-dd"; ps.getColumn(10).numFmt = "yyyy-mm-dd";
+  }
+  if (data.reminders.length) {
+    const rm = wb.addWorksheet("Reminders");
+    rm.columns = [{ header: "Reminder", width: 34 }, { header: "Kind", width: 14 }, { header: "Asset ID", width: 10 }, { header: "Due", width: 12 }, { header: "Repeats", width: 12 },
+      { header: "Amount", width: 14 }, { header: "Currency", width: 9 }, { header: "In assistant email", width: 12 }, { header: "Status", width: 9 }, { header: "Notes", width: 30 }];
+    head(rm);
+    for (const r of data.reminders) rm.addRow([r.title, r.kind, code(r.asset_id), new Date(r.due_date), r.repeat, r.amount, r.currency, r.for_assistant ? "Yes" : "No", r.status, r.notes]);
+    rm.getColumn(4).numFmt = "yyyy-mm-dd"; rm.getColumn(6).numFmt = money;
+  }
+  const pays = Object.values(data.loanPayments).flat();
+  if (pays.length) {
+    const lp = wb.addWorksheet("Loan Payments");
+    lp.columns = [{ header: "Asset ID", width: 10 }, { header: "Loan", width: 30 }, { header: "Date", width: 12 }, { header: "Amount", width: 14 }, { header: "Principal", width: 14 }, { header: "Interest", width: 14 }, { header: "Note", width: 30 }];
+    head(lp);
+    for (const p of pays.sort((x, y) => x.date.localeCompare(y.date))) lp.addRow([code(p.asset_id), data.assets.find((a) => a.id === p.asset_id)?.name, new Date(p.date), p.amount, p.principal, p.interest, p.note]);
+    lp.getColumn(3).numFmt = "yyyy-mm-dd"; for (const c of [4, 5, 6]) lp.getColumn(c).numFmt = money;
+  }
 
   // Categories and types
   const cs = wb.addWorksheet("Categories");

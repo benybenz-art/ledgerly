@@ -1,6 +1,6 @@
 import type { Stmt } from "./db";
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -90,9 +90,65 @@ export function seedStatements(): Stmt[] {
   set("fetch_rates", false);
   set("stale_days", 60);
   set("change_warning_pct", 30);
-  s.push({ sql: "INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", params: [String(SCHEMA_VERSION)] });
+  // A fresh vault starts at version 1; migrate() brings it up to date like any older vault.
+  s.push({ sql: "INSERT OR REPLACE INTO meta VALUES ('schema_version', '1')", params: [] });
   return s;
 }
+
+/**
+ * Upgrades, in order. Each runs once, in one transaction, and records the new version.
+ * v2: owners, insurance policies, reminders, loan payments; attachments can belong to a policy.
+ */
+export const MIGRATIONS: { version: number; sql: string[] }[] = [
+  {
+    version: 2,
+    sql: [
+      `CREATE TABLE IF NOT EXISTS owners (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'personal',
+        in_net_worth INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0)`,
+      `INSERT OR IGNORE INTO owners VALUES ('me', 'Personal', 'personal', 1, 0)`,
+      `ALTER TABLE assets ADD COLUMN owner_id TEXT REFERENCES owners(id) ON DELETE SET NULL`,
+      `ALTER TABLE assets ADD COLUMN owner_share REAL`,
+      `CREATE TABLE IF NOT EXISTS policies (
+        id TEXT PRIMARY KEY, insurer TEXT NOT NULL, policy_no TEXT, kind TEXT, coverage REAL, currency TEXT NOT NULL DEFAULT 'PHP',
+        premium REAL, premium_freq TEXT NOT NULL DEFAULT 'yearly', start_date TEXT, end_date TEXT, beneficiary TEXT, notes TEXT,
+        status TEXT NOT NULL DEFAULT 'active', remind_days INTEGER NOT NULL DEFAULT 30,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+      `CREATE TABLE IF NOT EXISTS policy_assets (
+        policy_id TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,
+        asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE, PRIMARY KEY (policy_id, asset_id))`,
+      `CREATE TABLE IF NOT EXISTS reminders (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'other',
+        asset_id TEXT REFERENCES assets(id) ON DELETE CASCADE, due_date TEXT NOT NULL,
+        amount REAL, currency TEXT, repeat TEXT NOT NULL DEFAULT 'none', lead_days INTEGER NOT NULL DEFAULT 14,
+        for_assistant INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', done_on TEXT, notes TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+      `CREATE TABLE IF NOT EXISTS reminder_log (
+        id TEXT PRIMARY KEY, reminder_id TEXT NOT NULL REFERENCES reminders(id) ON DELETE CASCADE,
+        due_date TEXT NOT NULL, done_on TEXT NOT NULL, amount REAL, note TEXT)`,
+      `CREATE TABLE IF NOT EXISTS loan_payments (
+        id TEXT PRIMARY KEY, asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+        date TEXT NOT NULL, amount REAL NOT NULL, interest REAL, principal REAL, note TEXT)`,
+      `CREATE TABLE attachments_v2 (
+        id TEXT PRIMARY KEY, asset_id TEXT REFERENCES assets(id) ON DELETE CASCADE,
+        policy_id TEXT REFERENCES policies(id) ON DELETE CASCADE,
+        name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'other', mime TEXT, size INTEGER, doc_date TEXT,
+        data BLOB, added_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+      `INSERT INTO attachments_v2 (id, asset_id, name, kind, mime, size, doc_date, data, added_at)
+        SELECT id, asset_id, name, kind, mime, size, doc_date, data, added_at FROM attachments`,
+      `DROP TABLE attachments`,
+      `ALTER TABLE attachments_v2 RENAME TO attachments`,
+      ...[["Original amount", "number", 3], ["Monthly payment", "number", 4], ["Term (months)", "number", 5], ["Payment day of month", "number", 6]].map(
+        ([label, kind, sort]) => `INSERT OR IGNORE INTO field_defs (id, category_id, label, kind, sort)
+          SELECT 'f-liabilities-${slug(String(label))}', 'liabilities', '${label}', '${kind}', ${sort} WHERE EXISTS (SELECT 1 FROM categories WHERE id='liabilities')`),
+      `INSERT OR IGNORE INTO field_defs (id, category_id, label, kind, sort)
+        SELECT 'f-financial-maturity-date', 'financial', 'Maturity date', 'date', 1 WHERE EXISTS (SELECT 1 FROM categories WHERE id='financial')`,
+      `INSERT OR IGNORE INTO settings VALUES ('assistant_email', 'null')`,
+      `INSERT OR IGNORE INTO settings VALUES ('assistant_name', 'null')`,
+      `INSERT OR IGNORE INTO settings VALUES ('password_changed_at', 'null')`,
+    ],
+  },
+];
 
 export function slug(s: string) {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");

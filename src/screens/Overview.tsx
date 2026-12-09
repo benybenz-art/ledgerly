@@ -7,6 +7,10 @@ import { LineChart, Donut, Sparkline, PALETTE } from "../components/Charts";
 import { AssetIcon, Empty } from "../components/ui";
 import ImportDialog from "./ImportDialog";
 import AssetForm from "./AssetForm";
+import { Row, DoneDialog, ReminderForm } from "./Reminders";
+import { dueSoon } from "../lib/reminders";
+import { today } from "../lib/format";
+import type { Reminder } from "../lib/types";
 
 function shift(date: string, months: number) {
   const d = new Date(date + "T00:00:00Z");
@@ -17,12 +21,17 @@ function shift(date: string, months: number) {
 export default function Overview() {
   const { data, asOf, setAsOf, hidden, setHidden, go } = useApp();
   const [range, setRange] = useState<"3M" | "YTD" | "1Y" | "All">("YTD");
-  const [split, setSplit] = useState<"type" | "category" | "currency">("type");
+  const [split, setSplit] = useState<"type" | "category" | "currency" | "owner">("type");
   const [importing, setImporting] = useState(false);
   const [adding, setAdding] = useState(false);
   const base = data.settings.base_currency;
 
   const t = useMemo(() => totalsOn(data, asOf), [data, asOf]);
+  const tAll = useMemo(() => totalsOn(data, asOf, undefined, { allOwners: true }), [data, asOf]);
+  const separate = data.owners.filter((o) => !o.in_net_worth && tAll.byOwner[o.id]);
+  const coming = useMemo(() => dueSoon(data, today()), [data]);
+  const [doneR, setDoneR] = useState<Reminder | null>(null);
+  const [editR, setEditR] = useState<Reminder | null>(null);
   const from = range === "All" ? null : range === "YTD" ? asOf.slice(0, 4) + "-01-01" : shift(asOf, range === "3M" ? -3 : -12);
   const pts = useMemo(() => series(data, from, asOf, (x) => x.netWorth), [data, from, asOf]);
   const prevDate = pts.length > 1 ? pts[pts.length - 2].date : null;
@@ -30,10 +39,10 @@ export default function Overview() {
   const first = pts.length > 1 ? pts[0] : null;
 
   const parts = useMemo(() => {
-    const src = split === "type" ? t.byType : split === "currency" ? t.byCurrency : Object.fromEntries(Object.entries(t.byCategory).filter(([id]) => !data.categories.find((c) => c.id === id)?.is_liability));
-    const name = (k: string) => (split === "type" ? data.types.find((x) => x.id === k)?.name ?? "Other" : split === "category" ? data.categories.find((x) => x.id === k)?.name ?? k : k);
+    const src = split === "owner" ? Object.fromEntries(Object.entries(tAll.byOwner).filter(([, v]) => v > 0)) : split === "type" ? t.byType : split === "currency" ? t.byCurrency : Object.fromEntries(Object.entries(t.byCategory).filter(([id]) => !data.categories.find((c) => c.id === id)?.is_liability));
+    const name = (k: string) => (split === "owner" ? data.owners.find((o) => o.id === k)?.name ?? "Personal" : split === "type" ? data.types.find((x) => x.id === k)?.name ?? "Other" : split === "category" ? data.categories.find((x) => x.id === k)?.name ?? k : k);
     return Object.entries(src).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v], i) => ({ label: name(k), value: v, color: PALETTE[i % PALETTE.length] }));
-  }, [t, split, data]);
+  }, [t, tAll, split, data]);
 
   const stale = useMemo(() => {
     const out: { a: (typeof data.assets)[0]; when: string | null; days: number }[] = [];
@@ -51,6 +60,8 @@ export default function Overview() {
     <>
       {importing && <ImportDialog onClose={() => setImporting(false)} />}
       {adding && <AssetForm onClose={() => setAdding(false)} />}
+      {doneR && <DoneDialog r={doneR} onClose={() => setDoneR(null)} />}
+      {editR && <ReminderForm r={editR} onClose={() => setEditR(null)} />}
     </>
   );
   if (!data.assets.length)
@@ -94,6 +105,7 @@ export default function Overview() {
                 {first && first.date !== prevDate && <><span className={"chip " + (t.netWorth >= first.value ? "up" : "dn")} style={{ marginLeft: 6 }}>{t.netWorth >= first.value ? "▲" : "▼"} {money(Math.abs(t.netWorth - first.value), base)} ({Math.abs(((t.netWorth - first.value) / (first.value || 1)) * 100).toFixed(1)}%)</span><span className="mut" style={{ fontSize: 13 }}>since {fmtDate(first.date)}</span></>}
               </div>
               {t.liabilities > 0 && <div className="mut" style={{ fontSize: 12.5, marginTop: 8 }}>Assets {money(t.assets, base)} − liabilities {money(t.liabilities, base)}</div>}
+              {separate.length > 0 && <div className="mut" style={{ fontSize: 12.5, marginTop: 4 }}>Shown separately: {separate.map((o) => `${o.name} ${money(tAll.byOwner[o.id], base)}`).join(" · ")}</div>}
               {t.missingRates.length > 0 && <div className="chip warn" style={{ marginTop: 8, whiteSpace: "normal" }}><Icon name="alert" size={13} /> No exchange rate for {t.missingRates.join(", ")}: those assets are left out. Add a rate in Update values or Settings.</div>}
             </div>
             <div className="seg">{(["3M", "YTD", "1Y", "All"] as const).map((r) => <button key={r} className={range === r ? "on" : ""} onClick={() => setRange(r)}>{r}</button>)}</div>
@@ -104,16 +116,16 @@ export default function Overview() {
         <div className="card" style={{ flex: "1 1 380px" }}>
           <div style={{ display: "flex", alignItems: "center" }}>
             <h3 style={{ flex: 1 }}>Where it sits</h3>
-            <div className="seg">{(["type", "category", "currency"] as const).map((s) => <button key={s} className={split === s ? "on" : ""} onClick={() => setSplit(s)}>{s[0].toUpperCase() + s.slice(1)}</button>)}</div>
+            <div className="seg">{(data.owners.length > 1 ? (["type", "category", "currency", "owner"] as const) : (["type", "category", "currency"] as const)).map((s) => <button key={s} className={split === s ? "on" : ""} onClick={() => setSplit(s)}>{s[0].toUpperCase() + s.slice(1)}</button>)}</div>
           </div>
           <div style={{ display: "flex", gap: 18, alignItems: "center", marginTop: 16 }}>
-            <Donut parts={parts}><div><div className="mut" style={{ fontSize: 11.5 }}>{t.counted} assets</div><div style={{ fontWeight: 700, fontSize: 17 }}>{compact(t.assets, base)}</div></div></Donut>
+            <Donut parts={parts}><div><div className="mut" style={{ fontSize: 11.5 }}>{split === "owner" ? "all owners" : t.counted + " assets"}</div><div style={{ fontWeight: 700, fontSize: 17 }}>{compact(split === "owner" ? parts.reduce((x, p) => x + p.value, 0) : t.assets, base)}</div></div></Donut>
             <div style={{ flex: 1, minWidth: 0 }}>
               {parts.slice(0, 11).map((p) => (
                 <div key={p.label} style={{ display: "flex", alignItems: "center", gap: 9, fontSize: 13, padding: "4px 0" }}>
                   <span style={{ width: 9, height: 9, borderRadius: 3, background: p.color, flex: "none" }} />
                   <span className="ellipsis" style={{ flex: 1, color: "#374151" }}>{p.label}</span>
-                  <b style={{ fontWeight: 600 }}>{((p.value / (t.assets || 1)) * 100).toFixed(1)}%</b>
+                  <b style={{ fontWeight: 600 }}>{((p.value / ((split === "owner" ? parts.reduce((x, q) => x + q.value, 0) : t.assets) || 1)) * 100).toFixed(1)}%</b>
                 </div>
               ))}
             </div>
@@ -140,6 +152,15 @@ export default function Overview() {
             </div>
           );
         })}
+      </div>
+
+      <div className="row" style={{ flexWrap: "wrap" }}>
+        <div className="card" style={{ flex: "1.4 1 320px", padding: "16px 20px" }}>
+          <div style={{ display: "flex", alignItems: "center" }}><h3 style={{ flex: 1 }}>Coming up</h3><button className="btn ghost" style={{ fontSize: 12.5 }} onClick={() => go({ name: "reminders" })}>All reminders</button></div>
+          {coming.length === 0 && <div className="mut" style={{ fontSize: 13, padding: "18px 0" }}>Nothing due soon. Add property tax, renewals and loan payments in Reminders.</div>}
+          {coming.slice(0, 5).map((u) => <Row key={u.key} u={u} onEdit={setEditR} onDone={setDoneR} compact />)}
+          {coming.length > 5 && <div className="mut" style={{ fontSize: 12.5, paddingTop: 8 }}>and {coming.length - 5} more</div>}
+        </div>
         <div className="card" style={{ flex: "1.4 1 320px", padding: "16px 20px" }}>
           <div style={{ display: "flex", alignItems: "center" }}><h3 style={{ flex: 1 }}>Needs a fresh value</h3><span className="mut" style={{ fontSize: 12.5 }}>{stale.length} items</span></div>
           {stale.length === 0 && <div className="mut" style={{ fontSize: 13, padding: "18px 0" }}>Everything has a value from the last {data.settings.stale_days || 60} days.</div>}

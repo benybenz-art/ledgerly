@@ -9,10 +9,24 @@ export interface Asset {
   institution: string | null; account_no: string | null; currency: string;
   acquired_on: string | null; acquisition_cost: number | null; status: "active" | "closed"; closed_on: string | null;
   notes: string | null;
+  owner_id?: string | null; owner_share?: number | null;
 }
+export interface Owner { id: string; name: string; kind: "personal" | "joint" | "company" | "other"; in_net_worth: number; sort: number }
+export interface Policy {
+  id: string; insurer: string; policy_no: string | null; kind: string | null; coverage: number | null; currency: string;
+  premium: number | null; premium_freq: "monthly" | "quarterly" | "semiannual" | "yearly" | "single"; start_date: string | null; end_date: string | null;
+  beneficiary: string | null; notes: string | null; status: "active" | "expired"; remind_days: number; asset_ids: string[];
+}
+export type Repeat = "none" | "monthly" | "quarterly" | "semiannual" | "yearly";
+export interface Reminder {
+  id: string; title: string; kind: string; asset_id: string | null; due_date: string; amount: number | null; currency: string | null;
+  repeat: Repeat; lead_days: number; for_assistant: number; status: "open" | "done"; done_on: string | null; notes: string | null;
+}
+export interface ReminderLog { id: string; reminder_id: string; due_date: string; done_on: string; amount: number | null; note: string | null }
+export interface LoanPayment { id: string; asset_id: string; date: string; amount: number; interest: number | null; principal: number | null; note: string | null }
 export interface Valuation { id: string; asset_id: string; date: string; amount: number; note: string | null; batch_id: string | null }
 export interface Rate { date: string; currency: string; rate: number }
-export interface AttachmentMeta { id: string; asset_id: string; name: string; kind: string; mime: string | null; size: number; doc_date: string | null; added_at: string }
+export interface AttachmentMeta { id: string; asset_id: string | null; policy_id?: string | null; name: string; kind: string; mime: string | null; size: number; doc_date: string | null; added_at: string }
 export interface Settings {
   base_currency: string;
   fallback_rates: Record<string, number>;
@@ -21,6 +35,9 @@ export interface Settings {
   fetch_rates: boolean;
   stale_days: number;
   change_warning_pct: number;
+  assistant_email?: string | null;
+  assistant_name?: string | null;
+  password_changed_at?: string | null;
 }
 export interface Data {
   categories: Category[];
@@ -31,5 +48,10 @@ export interface Data {
   valuations: Record<string, Valuation[]>; // asset -> sorted by date asc
   rates: Record<string, Rate[]>; // currency -> sorted by date asc
   attachments: AttachmentMeta[];
+  owners: Owner[];
+  policies: Policy[];
+  reminders: Reminder[];
+  reminderLog: ReminderLog[];
+  loanPayments: Record<string, LoanPayment[]>; // asset -> sorted by date asc
   settings: Settings;
 }

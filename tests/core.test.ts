@@ -6,6 +6,8 @@ import { readPlan, planStatements, exportWorkbook, stripSheetXml } from "../src/
 import { totalsOn, valueOf, latestDate } from "../src/lib/valuation";
 import { matches, normalize } from "../src/lib/search";
 import { memoryBackend } from "./helpers";
+import { addMonths, blankReminder, paymentsForMonth, paymentsEmail, markDoneStmts } from "../src/lib/reminders";
+import { monthsLeft } from "../src/screens/AssetExtras";
 
 // The sample workbook is not committed; point LEDGERLY_SAMPLE at it to run the import tests.
 const SAMPLE = process.env.LEDGERLY_SAMPLE ?? "";
@@ -90,5 +92,59 @@ describe("import robustness", () => {
     const xml = `<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><conditionalFormatting sqref="C:XFD"><cfRule type="expression"><formula>1</formula></cfRule></conditionalFormatting><dataValidations count="1"><dataValidation sqref="A1:XFD1048576" type="list"><formula1>X</formula1></dataValidation></dataValidations><drawing r:id="rId1"/><extLst><ext uri="x"><x14:dataValidations/></ext></extLst></worksheet>`;
     const out = stripSheetXml(xml);
     expect(out).toBe(`<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>`);
+  });
+});
+
+describe("phase 1: owners, reminders, loans", () => {
+  it("adds months without spilling into the next month", () => {
+    expect(addMonths("2027-01-31", 1)).toBe("2027-02-28");
+    expect(addMonths("2028-01-31", 1)).toBe("2028-02-29");
+    expect(addMonths("2026-12-15", 1)).toBe("2027-01-15");
+    expect(addMonths("2026-03-31", 12)).toBe("2027-03-31");
+  });
+
+  it("estimates months left on a loan: n = −ln(1 − rB/P) / ln(1 + r)", () => {
+    // ₱1,000,000 at 6% a year, ₱11,102.05 a month is a 10-year loan: 120 payments.
+    expect(monthsLeft(1_000_000, 11102.05, 6)).toBe(120);
+    expect(monthsLeft(120_000, 10_000, 0)).toBe(12);
+    expect(monthsLeft(1_000_000, 4_000, 6)).toBeNull(); // payment below the interest
+  });
+
+  it("migrates a vault, then counts owners and shares in net worth", async () => {
+    setBackendForTests(await memoryBackend());
+    await ensureSchema();
+    let d = await loadAll();
+    expect(d.owners.map((o) => o.id)).toEqual(["me"]);
+    const corp = { id: "corp", name: "Sample Holdings Inc.", kind: "company" as const, in_net_worth: 0, sort: 1 };
+    const mk = (id: string, owner_id: string | null, owner_share: number | null) => ({
+      id, code: id, name: id, category_id: "financial", type_id: null, institution: null, account_no: null, currency: "PHP",
+      acquired_on: null, acquisition_cost: null, status: "active" as const, closed_on: null, notes: null, owner_id, owner_share,
+    });
+    const { assetUpsertStmts, valuationUpsert, ownerUpsert, reminderSave } = await import("../src/lib/repo");
+    await saveBatch([
+      ownerUpsert(corp),
+      ...assetUpsertStmts(mk("A1", null, null), {}), valuationUpsert("A1", "2026-12-01", 1000, null, null),
+      ...assetUpsertStmts(mk("A2", null, 50), {}), valuationUpsert("A2", "2026-12-01", 4000, null, null),
+      ...assetUpsertStmts(mk("A3", "corp", null), {}), valuationUpsert("A3", "2026-12-01", 9000, null, null),
+    ]);
+    d = await loadAll();
+    expect(totalsOn(d, "2026-12-31").netWorth).toBe(1000 + 2000); // corporation shown separately, half of A2
+    const all = totalsOn(d, "2026-12-31", undefined, { allOwners: true });
+    expect(all.byOwner.corp).toBe(9000);
+
+    // Reminders: a monthly one lands in the assistant email; marking it done moves it a month.
+    const r = { ...blankReminder({ title: "Car loan", amount: 15000, currency: "PHP", due_date: "2027-01-05", repeat: "monthly", for_assistant: 1 }) };
+    await saveBatch([reminderSave(r), reminderSave({ ...blankReminder({ title: "Secret", due_date: "2027-01-20" }) })]);
+    d = await loadAll();
+    const lines = paymentsForMonth(d, "2027-01-01");
+    expect(lines).toEqual([{ title: "Car loan", date: "2027-01-05", amount: 15000, currency: "PHP" }]);
+    const mail = paymentsEmail(lines, "2027-01-01", "Ana");
+    expect(mail.subject).toBe("Payments due: January 2027");
+    expect(mail.body).toContain("- Car loan: ₱15,000, due Jan 5");
+    expect(mail.body).not.toContain("Secret");
+    await saveBatch(markDoneStmts(d.reminders.find((x) => x.title === "Car loan")!, "2027-01-04", 15000, null));
+    d = await loadAll();
+    expect(d.reminders.find((x) => x.title === "Car loan")!.due_date).toBe("2027-02-05");
+    expect(d.reminderLog).toHaveLength(1);
   });
 });

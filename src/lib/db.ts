@@ -21,8 +21,10 @@ export interface Backend {
   execute(sql: string, params?: Param[]): Promise<{ changes: number; last_id: number }>;
   script(sql: string): Promise<void>;
   batch(stmts: Stmt[]): Promise<number>;
-  attachmentPut(a: { id: string; asset_id: string; name: string; kind: string; mime: string; doc_date: string | null; data_b64: string }): Promise<void>;
+  attachmentPut(a: { id: string; asset_id: string | null; policy_id?: string | null; name: string; kind: string; mime: string; doc_date: string | null; data_b64: string }): Promise<void>;
   attachmentGet(id: string): Promise<string>;
+  /** Open a mailto: link in the person's mail app. */
+  openMail(url: string): Promise<void>;
   backupNow(folder?: string | null): Promise<string>;
   backupList(): Promise<{ path: string; size: number }[]>;
   backupRestore(path: string, password: string): Promise<void>;
@@ -60,8 +62,9 @@ async function tauriBackend(): Promise<Backend> {
     execute: (sql, params = []) => invoke("db_execute", { sql, params }),
     script: (sql) => invoke("db_exec_script", { sql }),
     batch: (statements) => invoke("db_batch", { statements: statements.map((s) => ({ sql: s.sql, params: s.params ?? [] })) }),
-    attachmentPut: (a) => invoke("attachment_put", { id: a.id, assetId: a.asset_id, name: a.name, kind: a.kind, mime: a.mime, docDate: a.doc_date, dataB64: a.data_b64 }),
+    attachmentPut: (a) => invoke("attachment_put", { id: a.id, assetId: a.asset_id, policyId: a.policy_id ?? null, name: a.name, kind: a.kind, mime: a.mime, docDate: a.doc_date, dataB64: a.data_b64 }),
     attachmentGet: (id) => invoke("attachment_get", { id }),
+    openMail: (url) => invoke("open_mail", { url }),
     backupNow: (folder) => invoke("backup_now", { folder: folder ?? null }),
     backupList: () => invoke("backup_list"),
     backupRestore: (path, password) => invoke("backup_restore", { path, password }),
@@ -138,11 +141,14 @@ async function browserBackend(): Promise<Backend> {
     },
     attachmentPut: async (a) => {
       blobs.set(a.id, a.data_b64);
-      need().run("INSERT INTO attachments (id, asset_id, name, kind, mime, size, doc_date, data, added_at) VALUES (?,?,?,?,?,?,?,NULL,datetime('now'))", [
-        a.id, a.asset_id, a.name, a.kind, a.mime, Math.floor((a.data_b64.length * 3) / 4), a.doc_date,
+      need().run("INSERT INTO attachments (id, asset_id, policy_id, name, kind, mime, size, doc_date, data, added_at) VALUES (?,?,?,?,?,?,?,?,NULL,datetime('now'))", [
+        a.id, a.asset_id, a.policy_id ?? null, a.name, a.kind, a.mime, Math.floor((a.data_b64.length * 3) / 4), a.doc_date,
       ]);
     },
     attachmentGet: async (id) => blobs.get(id) ?? "",
+    openMail: async (url) => {
+      window.location.href = url;
+    },
     backupNow: async () => "(browser preview: backups are made in the desktop app)",
     backupList: async () => [],
     backupRestore: async () => {

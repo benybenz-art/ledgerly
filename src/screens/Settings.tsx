@@ -3,17 +3,18 @@ import { useApp } from "../lib/store";
 import { Icon, ICON_NAMES } from "../components/Icon";
 import { Modal, MoneyInput, parseMoney, formatTyping } from "../components/ui";
 import { backend, friendlyError } from "../lib/db";
-import { saveSetting, saveBatch, rateUpsert } from "../lib/repo";
+import { saveSetting, saveBatch, rateUpsert, ownerUpsert } from "../lib/repo";
 import { CURRENCIES } from "../lib/currencies";
 import { fmtDate, fileSize, today, uid } from "../lib/format";
 import { slug } from "../lib/schema";
 import { exportWorkbook } from "../lib/excel";
 import { saveBytes } from "../lib/files";
 import ImportDialog from "./ImportDialog";
-import type { Category } from "../lib/types";
+import type { Category, Owner } from "../lib/types";
 
 const TABS = [
   ["categories", "Categories & types", "grid"],
+  ["owners", "Owners", "user"],
   ["currencies", "Currencies & rates", "coin"],
   ["security", "Password & lock", "lock"],
   ["backups", "Backups", "folder"],
@@ -36,6 +37,7 @@ export default function Settings({ initialTab }: { initialTab?: string }) {
         </div>
         <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 20 }}>
           {tab === "categories" && <Categories />}
+          {tab === "owners" && <Owners />}
           {tab === "currencies" && <Currencies />}
           {tab === "security" && <Security />}
           {tab === "backups" && <Backups />}
@@ -237,9 +239,14 @@ function Security() {
         {err && <div className="err">{err}</div>}
         <button className="btn" style={{ alignSelf: "flex-start" }} disabled={!o || n1.length < 8 || n1 !== n2} onClick={async () => {
           setErr("");
-          try { await (await backend()).changePassword(o, n1); setO(""); setN1(""); setN2(""); toast("Password changed. Your recovery key still works."); } catch (e) { setErr(friendlyError(e)); }
+          try {
+            await (await backend()).changePassword(o, n1); setO(""); setN1(""); setN2("");
+            const made = await afterSecretChange(data.settings.backup_folder);
+            await reload();
+            toast(made ? "Password changed and a fresh backup made. Your recovery key still works." : "Password changed. Your recovery key still works.");
+          } catch (e) { setErr(friendlyError(e)); }
         }}>Change password</button>
-        <div className="mut" style={{ fontSize: 12.5 }}>Backups made before the change still open with the password that was in use when they were made.</div>
+        <div className="mut" style={{ fontSize: 12.5 }}>A fresh backup is made right after the change. Older backups still open with the password that was in use when they were made, and are marked in Backups.</div>
       </div>
       <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <h3>Recovery key</h3>
@@ -247,7 +254,7 @@ function Security() {
         {!rk ? (
           <div style={{ display: "flex", gap: 8 }}>
             <input className="input" type="password" placeholder="Your password" value={rkPw} onChange={(e) => setRkPw(e.target.value)} style={{ maxWidth: 280 }} />
-            <button className="pill" disabled={!rkPw} onClick={async () => { try { setRk(await (await backend()).newRecoveryKey(rkPw)); setRkPw(""); } catch (e) { toast(friendlyError(e), "error"); } }}>Make a new recovery key</button>
+            <button className="pill" disabled={!rkPw} onClick={async () => { try { setRk(await (await backend()).newRecoveryKey(rkPw)); setRkPw(""); await afterSecretChange(data.settings.backup_folder); await reload(); } catch (e) { toast(friendlyError(e), "error"); } }}>Make a new recovery key</button>
           </div>
         ) : (<><div className="reckey">{rk}</div><div style={{ fontSize: 13 }}>Write this down now. It won't be shown again.</div></>)}
       </div>
@@ -267,6 +274,25 @@ function Security() {
   );
 }
 
+/** Stamp in the same form as backup file names (local time), so older backups can be marked. */
+function stampNow() {
+  const d = new Date(), p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+/** After a password or recovery-key change: remember when, then make a fresh backup that opens with the new one. */
+async function afterSecretChange(folder: string | null): Promise<boolean> {
+  await saveSetting("password_changed_at", stampNow());
+  const b = await backend();
+  if (!b.isDesktop) return false;
+  try {
+    await b.backupNow(null);
+    if (folder) await b.backupNow(folder).catch(() => {});
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function Backups() {
   const { data, reload, toast, isDesktop } = useApp();
   const [list, setList] = useState<{ path: string; size: number }[]>([]);
@@ -277,6 +303,8 @@ function Backups() {
   useEffect(() => { refresh(); }, []);
   if (!isDesktop) return <div className="card"><h3>Backups</h3><div className="mut" style={{ marginTop: 8 }}>Backups are made by the desktop app.</div></div>;
   const name = (p: string) => p.split(/[\\/]/).pop()!;
+  const changed = data.settings.password_changed_at;
+  const isOld = (n: string) => { const m = n.match(/(\d{4}-\d{2}-\d{2}-\d{6})/); return !!changed && !!m && m[1] < changed; };
   return (
     <>
       <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -297,7 +325,7 @@ function Backups() {
           <button className="pill" onClick={async () => { const p = await (await backend()).pickOpenPath(["ledgerly"], "Ledgerly backup"); if (p) setRestore(p); }}>Restore from a file…</button>
         </div>
         <table className="tbl"><tbody>
-          {list.map((b) => <tr key={b.path}><td>{name(b.path)}</td><td className="mut">{fileSize(b.size)}</td><td className="num"><button className="btn ghost" onClick={() => setRestore(b.path)}>Restore</button></td></tr>)}
+          {list.map((b) => <tr key={b.path}><td>{name(b.path)}{isOld(name(b.path)) && <span className="chip warn" style={{ fontSize: 11, marginLeft: 8 }} title="Made before your last password or recovery-key change">Opens with your old password / recovery key</span>}</td><td className="mut">{fileSize(b.size)}</td><td className="num"><button className="btn ghost" onClick={() => setRestore(b.path)}>Restore</button></td></tr>)}
           {!list.length && <tr><td className="mut">No backups yet.</td></tr>}
         </tbody></table>
       </div>
@@ -350,6 +378,51 @@ function Prefs() {
           {[10, 20, 30, 50, 100].map((d) => <option key={d} value={d}>{d}%</option>)}
         </select>
       </div>
+    </div>
+  );
+}
+
+function Owners() {
+  const { data, reload, toast } = useApp();
+  const [edit, setEdit] = useState<Owner | null>(null);
+  const count = (id: string) => data.assets.filter((a) => (a.owner_id || "me") === id).length;
+  const KIND: Record<string, string> = { personal: "Personal", joint: "Joint", company: "Corporation", other: "Other" };
+  return (
+    <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <div style={{ display: "flex", alignItems: "center" }}>
+        <div style={{ flex: 1 }}><h3>Owners</h3><div className="mut" style={{ fontSize: 13, marginTop: 4 }}>Who holds each asset: you, jointly with your spouse, or a corporation. Choose whether each owner counts in your personal net worth.</div></div>
+        <button className="btn" onClick={() => setEdit({ id: uid(), name: "", kind: "company", in_net_worth: 0, sort: data.owners.length + 1 })}><Icon name="plus" size={15} color="#fff" /> Add owner</button>
+      </div>
+      <table className="tbl"><thead><tr><th>Owner</th><th>Kind</th><th>In my net worth</th><th className="num">Assets</th><th /></tr></thead><tbody>
+        {data.owners.map((o) => (
+          <tr key={o.id}>
+            <td style={{ fontWeight: 600 }}>{o.name}</td><td>{KIND[o.kind] ?? o.kind}</td>
+            <td>{o.in_net_worth ? <span className="chip up">Counted</span> : <span className="chip g">Shown separately</span>}</td>
+            <td className="num">{count(o.id)}</td>
+            <td className="num"><button className="btn ghost" onClick={() => setEdit(o)}>Edit</button></td>
+          </tr>
+        ))}
+      </tbody></table>
+      <div className="mut" style={{ fontSize: 12.5 }}>Assets with no owner set belong to Personal. Set an ownership % on an asset (for example 50% for a joint property) and totals count only your share.</div>
+      {edit && (
+        <Modal title={data.owners.some((o) => o.id === edit.id) ? "Edit owner" : "Add an owner"} onClose={() => setEdit(null)}>
+          <div className="field"><label>Name</label><input className="input" autoFocus value={edit.name} placeholder="e.g. Sample Holdings Inc." onChange={(e) => setEdit({ ...edit, name: e.target.value })} /></div>
+          <div className="field"><label>Kind</label>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>{Object.entries(KIND).map(([k, l]) => <button key={k} className={"filter" + (edit.kind === k ? " on" : "")} onClick={() => setEdit({ ...edit, kind: k as Owner["kind"] })}>{l}</button>)}</div>
+          </div>
+          <label style={{ display: "flex", gap: 8, alignItems: "center" }}><input type="checkbox" checked={!!edit.in_net_worth} onChange={(e) => setEdit({ ...edit, in_net_worth: e.target.checked ? 1 : 0 })} /> Count this owner's assets in my net worth</label>
+          <div className="modal-foot">
+            {edit.id !== "me" && data.owners.some((o) => o.id === edit.id) && (
+              <button className="btn ghost" style={{ color: "#DC2626", marginRight: "auto" }} onClick={async () => {
+                await saveBatch([{ sql: "UPDATE assets SET owner_id=NULL WHERE owner_id=?", params: [edit.id] }, { sql: "DELETE FROM owners WHERE id=?", params: [edit.id] }]);
+                await reload(); setEdit(null); toast("Owner removed. Its assets are now Personal.");
+              }}>Remove</button>
+            )}
+            <button className="pill" onClick={() => setEdit(null)}>Cancel</button>
+            <button className="btn" disabled={!edit.name.trim()} onClick={async () => { await saveBatch([ownerUpsert({ ...edit, name: edit.name.trim() })]); await reload(); setEdit(null); toast("Saved"); }}>Save</button>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

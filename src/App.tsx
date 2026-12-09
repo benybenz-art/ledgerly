@@ -3,6 +3,9 @@ import { backend, friendlyError } from "./lib/db";
 import { ensureSchema, loadAll } from "./lib/repo";
 import type { Data } from "./lib/types";
 import { AppCtx, type Route } from "./lib/store";
+import Reminders from "./screens/Reminders";
+import Insurance from "./screens/Insurance";
+import { dueSoon } from "./lib/reminders";
 import { latestDate } from "./lib/valuation";
 import { setHidden as setFmtHidden, today } from "./lib/format";
 import { Icon } from "./components/Icon";
@@ -188,10 +191,13 @@ export default function App() {
     ["overview", "home", "Overview"],
     ["assets", "grid", "Assets"],
     ["update", "edit", "Update values"],
+    ["reminders", "bell", "Reminders"],
+    ["insurance", "umbrella", "Insurance"],
     ["reports", "chart", "Reports"],
     ["settings", "cog", "Settings"],
   ];
   const active = route.name === "asset" ? "assets" : route.name;
+  const dueCount = dueSoon(data, today()).filter((u) => u.days <= 7).length;
 
   return (
     <AppCtx.Provider value={{ data, reload, asOf, setAsOf, hidden, setHidden, go: setRoute, back, route, toast, lock, isDesktop }}>
@@ -201,6 +207,7 @@ export default function App() {
           {nav.map(([n, i, label]) => (
             <button key={n} className={"nav" + (active === n ? " on" : "")} onClick={() => setRoute({ name: n } as Route)}>
               <Icon name={i} />{label}
+              {n === "reminders" && dueCount > 0 && <span className="badge">{dueCount}</span>}
             </button>
           ))}
           <div className="grow" />
@@ -217,6 +224,8 @@ export default function App() {
           {route.name === "update" && <UpdateValues />}
           {route.name === "reports" && <Reports />}
           {route.name === "settings" && <Settings initialTab={route.tab} />}
+          {route.name === "reminders" && <Reminders />}
+          {route.name === "insurance" && <Insurance id={route.id} />}
         </main>
       </div>
       {toastMsg && <div className={"toast" + (toastMsg.kind === "error" ? " error" : "")}>{toastMsg.msg}</div>}

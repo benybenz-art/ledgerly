@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useApp } from "../lib/store";
-import { valueOf, isLiability, type AssetValue } from "../lib/valuation";
+import { valueOf, isLiability, ownerOf, shareOf, type AssetValue } from "../lib/valuation";
 import { money, fmtDate, maskAccount } from "../lib/format";
 import { matches } from "../lib/search";
 import { Icon } from "../components/Icon";
@@ -20,6 +20,7 @@ export default function Assets() {
   const [q, setQ] = useState("");
   const [cat, setCat] = useState<string | null>(null);
   const [cur, setCur] = useState<string | null>(null);
+  const [owner, setOwner] = useState<string | null>(null);
   const [showClosed, setShowClosed] = useState(false);
   const [sort, setSort] = useState<"value" | "name" | "updated">("value");
   const [adding, setAdding] = useState(false);
@@ -28,14 +29,15 @@ export default function Assets() {
 
   const values = useMemo(() => data.assets.map((a) => valueOf(data, a, asOf)), [data, asOf]);
   const filtered = values.filter(({ asset: a }) =>
-    (showClosed || a.status !== "closed") && (!cat || a.category_id === cat) && (!cur || a.currency === cur) &&
-    matches(q, [a.name, a.code, a.institution, a.account_no, typeOf(data, a)?.name, catOf(data, a)?.name, a.notes]),
+    (showClosed || a.status !== "closed") && (!cat || a.category_id === cat) && (!cur || a.currency === cur) && (!owner || (a.owner_id || "me") === owner) &&
+    matches(q, [a.name, a.code, a.institution, a.account_no, typeOf(data, a)?.name, catOf(data, a)?.name, a.notes, ownerOf(data, a)?.name]),
   );
   const sorter = (x: AssetValue, y: AssetValue) =>
     sort === "name" ? x.asset.name.localeCompare(y.asset.name) : sort === "updated" ? (y.valuedOn ?? "").localeCompare(x.valuedOn ?? "") : (y.base ?? -1) - (x.base ?? -1);
   const groups = data.categories.map((c) => ({ c, items: filtered.filter((v) => v.asset.category_id === c.id).sort(sorter) })).filter((g) => g.items.length);
   const currencies = [...new Set(data.assets.map((a) => a.currency))];
   const total = filtered.reduce((s, v) => s + (v.base ?? 0) * (isLiability(data, v.asset) ? -1 : 1), 0);
+  const multiOwner = data.owners.length > 1;
   const nClosed = data.assets.filter((a) => a.status === "closed").length;
 
   const doExport = async () => {
@@ -70,6 +72,9 @@ export default function Assets() {
         <button className={"filter" + (!cat ? " on" : "")} onClick={() => setCat(null)}>All · {data.assets.filter((a) => showClosed || a.status !== "closed").length}</button>
         {data.categories.filter((c) => data.assets.some((a) => a.category_id === c.id)).map((c) => (
           <button key={c.id} className={"filter" + (cat === c.id ? " on" : "")} onClick={() => setCat(cat === c.id ? null : c.id)}>{c.name} · {data.assets.filter((a) => a.category_id === c.id && (showClosed || a.status !== "closed")).length}</button>
+        ))}
+        {multiOwner && data.owners.filter((o) => data.assets.some((a) => (a.owner_id || "me") === o.id)).map((o) => (
+          <button key={o.id} className={"filter" + (owner === o.id ? " on" : "")} onClick={() => setOwner(owner === o.id ? null : o.id)}><span style={{ display: "inline-flex", gap: 5, alignItems: "center" }}><Icon name="user" size={13} />{o.name}</span></button>
         ))}
         {currencies.length > 1 && currencies.map((c) => <button key={c} className={"filter" + (cur === c ? " on" : "")} onClick={() => setCur(cur === c ? null : c)}>{c}</button>)}
         <button className="filter dashed" onClick={() => go({ name: "settings", tab: "categories" })}><Icon name="plus" size={13} /> New category</button>
@@ -139,7 +144,7 @@ export default function Assets() {
                   const a = v.asset, ch = change(v);
                   return (
                     <tr key={a.id} className="rowlink" data-nav tabIndex={0} onClick={() => go({ name: "asset", id: a.id })}>
-                      <td><span style={{ display: "flex", gap: 10, alignItems: "center", minWidth: 0 }}><AssetIcon data={data} asset={a} size={26} /><b style={{ fontWeight: 600 }}>{a.name}</b>{a.currency !== base && <span className="chip blue" style={{ fontSize: 10.5, padding: "2px 6px" }}>{a.currency}</span>}{a.status === "closed" && <span className="chip g" style={{ fontSize: 10.5 }}>Closed</span>}</span></td>
+                      <td><span style={{ display: "flex", gap: 10, alignItems: "center", minWidth: 0 }}><AssetIcon data={data} asset={a} size={26} /><b style={{ fontWeight: 600 }}>{a.name}</b>{a.currency !== base && <span className="chip blue" style={{ fontSize: 10.5, padding: "2px 6px" }}>{a.currency}</span>}{a.status === "closed" && <span className="chip g" style={{ fontSize: 10.5 }}>Closed</span>}{multiOwner && (a.owner_id || "me") !== "me" && <span className="chip g" style={{ fontSize: 10.5, padding: "2px 6px" }}>{ownerOf(data, a)?.name}</span>}{shareOf(a) < 1 && <span className="chip g" style={{ fontSize: 10.5, padding: "2px 6px" }}>{Math.round(shareOf(a) * 100)}%</span>}</span></td>
                       <td style={{ color: "#4B5563" }}>{typeOf(data, a)?.name}</td>
                       <td style={{ color: "#4B5563", maxWidth: 220 }} className="ellipsis">{a.institution}</td>
                       <td className="mut">{maskAccount(a.account_no)}</td>
