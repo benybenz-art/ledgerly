@@ -123,16 +123,26 @@ struct Vault {
     conn: Option<Connection>,
     keys: Option<FileKeys>,
     dir: PathBuf,
+    /// The key while unlocked.
+    master: Option<[u8; 32]>,
+    /// Kept after locking only when "Unlock with Touch ID / Windows Hello" is on;
+    /// lives in memory only, so a restart always needs the password.
+    quick: Option<[u8; 32]>,
 }
 
 impl Vault {
     fn open_with(&mut self, conn: Connection, master: &[u8; 32]) {
         self.conn = Some(conn);
         self.keys = Some(FileKeys::from_master(master));
+        if self.quick.map(|q| &q != master).unwrap_or(false) {
+            self.quick = None; // a restored backup with another key: password needed again
+        }
+        self.master = Some(*master);
     }
     fn close(&mut self) {
         self.conn = None;
         self.keys = None;
+        self.master = None;
     }
     fn files_root(&self) -> PathBuf {
         self.dir.join(FILES_DIR)
@@ -495,6 +505,59 @@ fn files_gc(state: State<AppState>) -> CmdResult<usize> {
     Ok(files::collect_garbage(&v.files_root(), &refs))
 }
 
+// ---------- Touch ID / Windows Hello ----------
+
+#[derive(Serialize)]
+struct QuickStatus {
+    /// Touch ID / Windows Hello is set up on this computer
+    available: bool,
+    /// "Touch ID", "Windows Hello" or ""
+    kind: String,
+    /// The key is being kept so the next unlock can use it
+    armed: bool,
+    unlocked: bool,
+}
+
+#[tauri::command]
+async fn quick_unlock_status(app: tauri::AppHandle) -> CmdResult<QuickStatus> {
+    use tauri_plugin_biometry::BiometryExt;
+    let (available, kind) = match app.biometry().status() {
+        Ok(s) => (s.is_available, if cfg!(target_os = "windows") { "Windows Hello" } else if cfg!(target_os = "macos") { "Touch ID" } else { "" }.to_string()),
+        Err(_) => (false, String::new()),
+    };
+    let state = app.state::<AppState>();
+    let v = state.0.lock().map_err(err)?;
+    Ok(QuickStatus { available, kind, armed: v.quick.is_some(), unlocked: v.conn.is_some() })
+}
+
+/// Turn quick unlock on or off for this run of Ledgerly (must be unlocked to turn it on).
+#[tauri::command]
+fn quick_unlock_set(state: State<AppState>, enabled: bool) -> CmdResult<bool> {
+    let mut v = state.0.lock().map_err(err)?;
+    v.quick = if enabled { Some(v.master.ok_or_else(|| "LOCKED".to_string())?) } else { None };
+    Ok(v.quick.is_some())
+}
+
+/// Unlock after Touch ID / Windows Hello confirms it's you. The system shows the prompt;
+/// the key never leaves this process.
+#[tauri::command]
+async fn vault_quick_unlock(app: tauri::AppHandle) -> CmdResult<()> {
+    use tauri_plugin_biometry::{AuthOptions, BiometryExt};
+    let master = {
+        let state = app.state::<AppState>();
+        let v = state.0.lock().map_err(err)?;
+        v.quick.ok_or_else(|| "NEED_PASSWORD".to_string())?
+    };
+    app.biometry()
+        .authenticate("unlock Ledgerly".into(), AuthOptions { allow_device_credential: Some(false), cancel_title: Some("Use password".into()), ..Default::default() })
+        .map_err(|e| format!("QUICK_FAILED: {e}"))?;
+    let state = app.state::<AppState>();
+    let mut v = state.0.lock().map_err(err)?;
+    let conn = open_db(&v.dir.join(DB_FILE), &master)?;
+    v.open_with(conn, &master);
+    Ok(())
+}
+
 // ---------- add from iPhone (QR) ----------
 
 fn new_id() -> String {
@@ -824,9 +887,10 @@ fn open_mail(url: String) -> CmdResult<()> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_biometry::init())
         .setup(|app| {
             let dir = vault_dir(app.handle())?;
-            app.manage(AppState(Mutex::new(Vault { conn: None, keys: None, dir })));
+            app.manage(AppState(Mutex::new(Vault { conn: None, keys: None, dir, master: None, quick: None })));
             app.manage(CaptureState(Mutex::new(None)));
             Ok(())
         })
@@ -847,6 +911,9 @@ pub fn run() {
             files_migrate,
             files_status,
             files_gc,
+            quick_unlock_status,
+            quick_unlock_set,
+            vault_quick_unlock,
             capture_start,
             capture_switch,
             capture_stop,

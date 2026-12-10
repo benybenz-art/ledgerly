@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { backend, friendlyError } from "../lib/db";
 import { Icon } from "../components/Icon";
 
@@ -24,6 +24,16 @@ export default function LockScreen({ exists, isDesktop, onUnlocked }: { exists: 
     }
   };
   const strong = pw.length >= 8;
+  // Touch ID / Windows Hello, when it was turned on before Ledgerly locked itself.
+  const [quick, setQuick] = useState<{ kind: string } | null>(null);
+  const tryQuick = () => run(async () => { await (await backend()).quickUnlock(); onUnlocked(); });
+  useEffect(() => {
+    if (!exists || !isDesktop) return;
+    backend().then((b) => b.quickStatus()).then((s) => {
+      // No automatic prompt: the lock screen often appears while you're away.
+      if (s.armed && s.available) setQuick({ kind: s.kind || "Touch ID" });
+    }).catch(() => {});
+  }, [exists, isDesktop]);
 
   return (
     <div className="lock">
@@ -46,6 +56,7 @@ export default function LockScreen({ exists, isDesktop, onUnlocked }: { exists: 
             <button className="btn" disabled={busy || !pw} onClick={() => run(async () => { await (await backend()).unlock(pw); onUnlocked(); })}>
               <Icon name="lock" size={16} color="#fff" /> {busy ? "Unlocking…" : "Unlock"}
             </button>
+            {quick && <button type="button" className="btn" style={{ background: "#111827" }} disabled={busy} onClick={tryQuick}><Icon name="key" size={15} /> Unlock with {quick.kind}</button>}
             <button type="button" className="btn ghost" onClick={() => { setMode("recover"); setError(""); }}>Forgot password? Use your recovery key</button>
           </>
         )}

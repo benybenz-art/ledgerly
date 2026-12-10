@@ -80,6 +80,8 @@ export default function App() {
     setPhase("open");
     const b = await backend();
     if (b.isDesktop) {
+      // Touch ID / Windows Hello for the next unlock (this run only), if turned on.
+      if (localStorage.getItem("quickUnlock") === "1") await b.quickSet(true).catch(() => {});
       // One-time: move photos and files out of the database into the encrypted files folder.
       try {
         const m = await b.filesMigrate();

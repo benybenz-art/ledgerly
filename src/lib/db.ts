@@ -15,6 +15,7 @@ export type CaptureEvent =
   | { type: "received"; id: string; asset_id: string | null }
   | { type: "group_done"; group: string; ids: string[]; asset_id: string | null }
   | { type: "ended"; reason: string };
+export interface QuickStatus { available: boolean; kind: string; armed: boolean; unlocked: boolean }
 export interface FilesStatus { referenced: number; present: number; missing: string[]; bytes: number; db_bytes: number }
 
 export interface Backend {
@@ -37,6 +38,10 @@ export interface Backend {
   filesStatus(deep?: boolean): Promise<FilesStatus>;
   /** Empty trash older than 30 days and remove unreferenced files. */
   filesGc(): Promise<number>;
+  /** Touch ID / Windows Hello (kept for this run of the app only). */
+  quickStatus(): Promise<QuickStatus>;
+  quickSet(enabled: boolean): Promise<boolean>;
+  quickUnlock(): Promise<void>;
   /** Add from iPhone: show the QR (starts or retargets the session). */
   captureStart(assetId: string | null, label: string, keepOriginal: boolean): Promise<CaptureStatus>;
   captureSwitch(assetId: string | null, label: string): Promise<CaptureStatus>;
@@ -65,6 +70,8 @@ export function friendlyError(e: unknown): string {
   const s = String((e as any)?.message ?? e);
   if (s.includes("WRONG_SECRET")) return "That password or key doesn't match.";
   if (s.includes("LOCKED")) return "Ledgerly is locked.";
+  if (s.includes("NEED_PASSWORD")) return "Type your password this time.";
+  if (s.includes("QUICK_FAILED")) return /cancel/i.test(s) ? "Cancelled. Type your password, or try again." : "That didn't work. Type your password, or try again.";
   return s;
 }
 
@@ -90,6 +97,9 @@ async function tauriBackend(): Promise<Backend> {
     filesStatus: (deep = false) => invoke("files_status", { deep }),
     filesGc: () => invoke("files_gc"),
     openMail: (url) => invoke("open_mail", { url }),
+    quickStatus: () => invoke("quick_unlock_status"),
+    quickSet: (enabled) => invoke("quick_unlock_set", { enabled }),
+    quickUnlock: () => invoke("vault_quick_unlock"),
     captureStart: (assetId, label, keepOriginal) => invoke("capture_start", { assetId, label, keepOriginal }),
     captureSwitch: (assetId, label) => invoke("capture_switch", { assetId, label }),
     captureStop: () => invoke("capture_stop"),
@@ -191,6 +201,11 @@ async function browserBackend(): Promise<Backend> {
     },
     openMail: async (url) => {
       window.location.href = url;
+    },
+    quickStatus: async () => ({ available: false, kind: "", armed: false, unlocked: !!db }),
+    quickSet: async () => false,
+    quickUnlock: async () => {
+      throw new Error("NEED_PASSWORD");
     },
     captureStart: async () => {
       throw new Error("Adding from iPhone works in the desktop app.");

@@ -156,6 +156,7 @@ function Security() {
           </div>
         ) : (<><div className="reckey">{rk}</div><div style={{ fontSize: 13 }}>Write this down now. It won't be shown again.</div></>)}
       </div>
+      <QuickUnlock />
       <div className="card">
         <h3>Auto-lock</h3>
         <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 10 }}>
@@ -310,7 +311,7 @@ function Backups() {
           <input className="input" type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Password" />
           {err && <div className="err">{err}</div>}
           <div className="modal-foot"><button className="pill" onClick={() => setRestore(null)}>Cancel</button>
-            <button className="btn" disabled={!pw} onClick={async () => { try { const b = await backend(); await b.backupRestore(restore, pw); await ensureSchema(); await b.filesMigrate().catch(() => null); await reload(); setRestore(null); setPw(""); toast("Backup restored"); refresh(); } catch (e) { setErr(friendlyError(e)); } }}>Restore</button></div>
+            <button className="btn" disabled={!pw} onClick={async () => { try { const b = await backend(); await b.backupRestore(restore, pw); if (localStorage.getItem("quickUnlock") === "1") await b.quickSet(true).catch(() => {}); await ensureSchema(); await b.filesMigrate().catch(() => null); await reload(); setRestore(null); setPw(""); toast("Backup restored"); refresh(); } catch (e) { setErr(friendlyError(e)); } }}>Restore</button></div>
         </Modal>
       )}
     </>
@@ -388,6 +389,36 @@ function Prefs() {
           {[10, 20, 30, 50, 100].map((d) => <option key={d} value={d}>{d}%</option>)}
         </select>
       </div>
+    </div>
+  );
+}
+
+function QuickUnlock() {
+  const { toast, isDesktop } = useApp();
+  const [st, setSt] = useState<{ available: boolean; kind: string; armed: boolean } | null>(null);
+  useEffect(() => { backend().then((b) => b.quickStatus()).then(setSt).catch(() => {}); }, []);
+  if (!isDesktop || !st) return null;
+  const kind = st.kind || "Touch ID / Windows Hello";
+  const on = localStorage.getItem("quickUnlock") === "1";
+  const set = async (v: boolean) => {
+    localStorage.setItem("quickUnlock", v ? "1" : "0");
+    try { const armed = await (await backend()).quickSet(v); setSt({ ...st, armed }); toast(v ? `${kind} will unlock Ledgerly after it locks itself` : `${kind} unlock turned off`); }
+    catch (e) { toast(friendlyError(e), "error"); }
+  };
+  return (
+    <div className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <h3>Unlock with {kind}</h3>
+      {!st.available ? (
+        <div className="mut" style={{ fontSize: 13.5 }}>{kind} isn't set up on this computer, or this computer doesn't have it. Set it up in your system settings, then come back here.</div>
+      ) : (
+        <>
+          <label style={{ display: "flex", gap: 10, alignItems: "flex-start", fontSize: 14 }}>
+            <input type="checkbox" style={{ marginTop: 4 }} checked={on} onChange={(e) => set(e.target.checked)} />
+            <span>After Ledgerly locks itself, unlock with {kind} instead of typing the password.
+              <br /><span className="mut" style={{ fontSize: 12.5 }}>Your password is still needed each time Ledgerly starts or the computer restarts. While this is on, the key stays in Ledgerly's memory when it's locked (never on disk).</span></span>
+          </label>
+        </>
+      )}
     </div>
   );
 }
