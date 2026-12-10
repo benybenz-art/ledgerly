@@ -8,6 +8,7 @@ import { matches, normalize } from "../src/lib/search";
 import { memoryBackend } from "./helpers";
 import { addMonths, blankReminder, paymentsForMonth, paymentsEmail, markDoneStmts } from "../src/lib/reminders";
 import { monthsLeft } from "../src/screens/AssetExtras";
+import { parseShare, shareLabel } from "../src/lib/valuation";
 
 // The sample workbook is not committed; point LEDGERLY_SAMPLE at it to run the import tests.
 const SAMPLE = process.env.LEDGERLY_SAMPLE ?? "";
@@ -146,5 +147,23 @@ describe("phase 1: owners, reminders, loans", () => {
     d = await loadAll();
     expect(d.reminders.find((x) => x.title === "Car loan")!.due_date).toBe("2027-02-05");
     expect(d.reminderLog).toHaveLength(1);
+  });
+});
+
+describe("ownership share input", () => {
+  it("reads percents and fractions", () => {
+    expect(parseShare("50")).toBe(50);
+    expect(parseShare("33.333")).toBe(33.333);
+    expect(parseShare("33.33%")).toBe(33.33);
+    expect(parseShare("33.")).toBe(33);
+    expect(parseShare("1/3")).toBeCloseTo(100 / 3, 12);
+    expect(parseShare(" 2 / 3 ")).toBeCloseTo(200 / 3, 12);
+    expect(parseShare("")).toBeNull();
+    expect(parseShare("abc")).toBeNaN();
+    expect(parseShare("150")).toBeNaN();
+    expect(parseShare("0")).toBeNaN();
+    expect(shareLabel(100 / 3)).toBe("33.33%");
+    // A third of ₱3,000,000 counts as ₱1,000,000.
+    expect(3_000_000 * (parseShare("1/3")! / 100)).toBeCloseTo(1_000_000, 6);
   });
 });

@@ -12,7 +12,7 @@ import type { Valuation } from "../lib/types";
 
 import { Files } from "../components/Files";
 import { RemindersCard, InsuranceCard, LoanCard } from "./AssetExtras";
-import { ownerOf, shareOf } from "../lib/valuation";
+import { ownerOf, shareOf, shareLabel } from "../lib/valuation";
 
 export default function AssetDetail({ id }: { id: string }) {
   const { data, asOf, go, reload, toast } = useApp();
@@ -121,7 +121,7 @@ export default function AssetDetail({ id }: { id: string }) {
             <h3 style={{ marginBottom: 6 }}>Details</h3>
             {[
               ["ID", a.code],
-              ["Owner", data.owners.length > 1 || shareOf(a) < 1 ? `${ownerOf(data, a)?.name ?? "Personal"}${shareOf(a) < 1 ? ` · ${Math.round(shareOf(a) * 1000) / 10}% share` : ""}` : null],
+              ["Owner", data.owners.length > 1 || shareOf(a) < 1 ? `${ownerOf(data, a)?.name ?? "Personal"}${shareOf(a) < 1 ? ` · ${shareLabel(shareOf(a) * 100)} share` : ""}` : null],
               ["Category", cat?.name],
               ["Type", typeOf(data, a)?.name],
               [cat?.institution_label ?? "Institution", a.institution],

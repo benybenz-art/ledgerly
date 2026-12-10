@@ -8,6 +8,7 @@ import { saveAsset, saveValuation, nextCode, saveBatch } from "../lib/repo";
 import { uid, today } from "../lib/format";
 import { friendlyError } from "../lib/db";
 import { slug } from "../lib/schema";
+import { parseShare, shareLabel } from "../lib/valuation";
 
 const PREFIX: Record<string, string> = { financial: "A", property: "P", securities: "S", liabilities: "L" };
 
@@ -23,6 +24,8 @@ export default function AssetForm({ asset, onClose, onSaved }: { asset?: Asset; 
   const [firstValue, setFirstValue] = useState("");
   const [firstDate, setFirstDate] = useState(asOf || today());
   const [cost, setCost] = useState(toTyping(asset?.acquisition_cost));
+  const initialShare = asset?.owner_share != null && asset.owner_share < 100 ? String(Math.round(asset.owner_share * 10000) / 10000) : "";
+  const [shareText, setShareText] = useState(initialShare);
   const [newType, setNewType] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -38,6 +41,9 @@ export default function AssetForm({ asset, onClose, onSaved }: { asset?: Asset; 
   const save = async () => {
     setError("");
     if (!a.name.trim()) return setError("Give it a name.");
+    // Keep the stored share exact (1/3 stays 33.333…%) unless the box was changed.
+    const share = shareText === initialShare ? a.owner_share ?? null : parseShare(shareText);
+    if (share != null && Number.isNaN(share)) return setError("Ownership share: type a percent like 33.33 or a fraction like 1/3.");
     setBusy(true);
     try {
       let typeId = a.type_id;
@@ -46,7 +52,7 @@ export default function AssetForm({ asset, onClose, onSaved }: { asset?: Asset; 
         await saveBatch([{ sql: "INSERT INTO asset_types (id, category_id, name, icon, sort) VALUES (?,?,?,?,?)", params: [typeId, a.category_id, newType.trim(), cat?.icon ?? "grid", 60] }]);
       }
       const code = a.code || (await nextCode(PREFIX[a.category_id] ?? (cat?.name[0] ?? "X").toUpperCase()));
-      const final: Asset = { ...a, code, type_id: typeId, name: a.name.trim(), acquisition_cost: parseMoney(cost) };
+      const final: Asset = { ...a, code, type_id: typeId, name: a.name.trim(), acquisition_cost: parseMoney(cost), owner_share: share == null || share >= 100 ? null : share };
       const fvs: Record<string, string> = {};
       for (const f of fields) fvs[f.id] = fv[f.id] ?? "";
       await saveAsset(final, fvs);
@@ -105,9 +111,12 @@ export default function AssetForm({ asset, onClose, onSaved }: { asset?: Asset; 
           </select>
           {data.owners.length < 2 && <span className="mut" style={{ fontSize: 12 }}>Add Joint or a corporation in Settings → Owners.</span>}
         </div>
-        <div className="field"><label>Ownership share (%)</label>
-          <input className="input" inputMode="decimal" placeholder="100" value={a.owner_share ?? ""} onChange={(e) => { const n = parseFloat(e.target.value); setA((x) => ({ ...x, owner_share: e.target.value === "" || !Number.isFinite(n) ? null : Math.max(0, Math.min(100, n)) })); }} />
-          <span className="mut" style={{ fontSize: 12 }}>Totals count only your share, e.g. 50 for a property you own half of.</span>
+        <div className="field"><label>Ownership share</label>
+          <input className="input" inputMode="decimal" placeholder="100%" value={shareText} onChange={(e) => setShareText(e.target.value)} />
+          {shareText.trim() && !Number.isNaN(parseShare(shareText)) && parseShare(shareText) != null
+            ? <span className="mut" style={{ fontSize: 12 }}>Your share: {shareLabel(parseShare(shareText)!)}. Totals count only this part.</span>
+            : shareText.trim() ? <span className="err" style={{ fontSize: 12 }}>Type a percent like 33.33 or a fraction like 1/3.</span>
+            : <span className="mut" style={{ fontSize: 12 }}>A percent (50) or a fraction (1/3). Totals count only your share.</span>}
         </div>
         <div className="field"><label>Acquired on (optional)</label><input className="input" type="date" value={a.acquired_on ?? ""} onChange={(e) => set("acquired_on", e.target.value)} /></div>
         <div className="field"><label>{cat?.is_liability ? "Original amount (optional)" : "Purchase price (optional)"}</label><MoneyInput value={cost} onChange={setCost} currency={a.currency} /></div>

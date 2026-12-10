@@ -71,6 +71,22 @@ export function shareOf(a: Asset) {
   const s = a.owner_share;
   return s == null || !(s > 0) ? 1 : Math.min(s, 100) / 100;
 }
+/**
+ * Read an ownership share typed as a percent ("50", "33.333", "33.33%") or a fraction ("1/3", "2 / 3").
+ * Returns the percent (1/3 → 33.333…%, kept exact), null for empty, or NaN when it can't be read or is outside 0–100.
+ */
+export function parseShare(text: string): number | null {
+  const t = text.trim().replace(/%$/, "").trim();
+  if (!t) return null;
+  const frac = t.match(/^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/);
+  const n = frac ? (Number(frac[1]) / Number(frac[2])) * 100 : /^\d*\.?\d+$|^\d+\.$/.test(t) ? Number(t) : NaN;
+  return Number.isFinite(n) && n > 0 && n <= 100 ? n : NaN;
+}
+/** A share for display: up to 2 decimals ("33.33%", "50%"). */
+export function shareLabel(pct: number) {
+  return `${Math.round(pct * 100) / 100}%`;
+}
+
 /** Whether an asset counts in net worth: owners can be shown separately (for example a corporation). */
 export function countsInNetWorth(data: Data, a: Asset) {
   const o = ownerOf(data, a);

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useApp } from "../lib/store";
-import { valueOf, isLiability, ownerOf, shareOf, type AssetValue } from "../lib/valuation";
+import { valueOf, isLiability, ownerOf, shareOf, shareLabel, type AssetValue } from "../lib/valuation";
 import { money, fmtDate, maskAccount } from "../lib/format";
 import { matches } from "../lib/search";
 import { Icon } from "../components/Icon";
@@ -144,7 +144,7 @@ export default function Assets() {
                   const a = v.asset, ch = change(v);
                   return (
                     <tr key={a.id} className="rowlink" data-nav tabIndex={0} onClick={() => go({ name: "asset", id: a.id })}>
-                      <td><span style={{ display: "flex", gap: 10, alignItems: "center", minWidth: 0 }}><AssetIcon data={data} asset={a} size={26} /><b style={{ fontWeight: 600 }}>{a.name}</b>{a.currency !== base && <span className="chip blue" style={{ fontSize: 10.5, padding: "2px 6px" }}>{a.currency}</span>}{a.status === "closed" && <span className="chip g" style={{ fontSize: 10.5 }}>Closed</span>}{multiOwner && (a.owner_id || "me") !== "me" && <span className="chip g" style={{ fontSize: 10.5, padding: "2px 6px" }}>{ownerOf(data, a)?.name}</span>}{shareOf(a) < 1 && <span className="chip g" style={{ fontSize: 10.5, padding: "2px 6px" }}>{Math.round(shareOf(a) * 100)}%</span>}</span></td>
+                      <td><span style={{ display: "flex", gap: 10, alignItems: "center", minWidth: 0 }}><AssetIcon data={data} asset={a} size={26} /><b style={{ fontWeight: 600 }}>{a.name}</b>{a.currency !== base && <span className="chip blue" style={{ fontSize: 10.5, padding: "2px 6px" }}>{a.currency}</span>}{a.status === "closed" && <span className="chip g" style={{ fontSize: 10.5 }}>Closed</span>}{multiOwner && (a.owner_id || "me") !== "me" && <span className="chip g" style={{ fontSize: 10.5, padding: "2px 6px" }}>{ownerOf(data, a)?.name}</span>}{shareOf(a) < 1 && <span className="chip g" style={{ fontSize: 10.5, padding: "2px 6px" }}>{shareLabel(shareOf(a) * 100)}</span>}</span></td>
                       <td style={{ color: "#4B5563" }}>{typeOf(data, a)?.name}</td>
                       <td style={{ color: "#4B5563", maxWidth: 220 }} className="ellipsis">{a.institution}</td>
                       <td className="mut">{maskAccount(a.account_no)}</td>
