@@ -38,6 +38,10 @@ export default function Assets() {
   const currencies = [...new Set(data.assets.map((a) => a.currency))];
   const total = filtered.reduce((s, v) => s + (v.base ?? 0) * (isLiability(data, v.asset) ? -1 : 1), 0);
   const multiOwner = data.owners.length > 1;
+  // With a foreign-currency filter on (e.g. USD), totals are shown in that currency, with the peso equivalent beside them.
+  const inCur = cur && cur !== base ? cur : null;
+  const native = (list: AssetValue[]) => list.reduce((s, v) => s + (v.amount ?? 0) * (isLiability(data, v.asset) ? -1 : 1), 0);
+  const nativeTotal = native(filtered);
   const nClosed = data.assets.filter((a) => a.status === "closed").length;
 
   const doExport = async () => {
@@ -53,7 +57,7 @@ export default function Assets() {
   return (
     <>
       <div className="top">
-        <div><h1>Assets</h1><div className="sub">{filtered.length} shown · {money(total, base)} as of {fmtDate(asOf)}</div></div>
+        <div><h1>Assets</h1><div className="sub">{filtered.length} shown · {inCur ? <>{money(nativeTotal, inCur)} (≈ {money(total, base)})</> : money(total, base)} as of {fmtDate(asOf)}</div></div>
         <div className="sp" />
         <label className="pill" style={{ width: 280 }}>
           <Icon name="search" size={16} color="#9CA3AF" />
@@ -99,7 +103,7 @@ export default function Assets() {
         <div key={c.id}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "2px 0 12px" }}>
             <h3 style={{ fontSize: 16 }}>{c.name}</h3>
-            <span className="mut" style={{ fontSize: 13 }}>{items.length} · {money(items.reduce((s, v) => s + (v.base ?? 0), 0), base)}</span>
+            <span className="mut" style={{ fontSize: 13 }}>{items.length} · {inCur ? <>{money(Math.abs(native(items)), inCur)} (≈ {money(items.reduce((s, v) => s + (v.base ?? 0), 0), base)})</> : money(items.reduce((s, v) => s + (v.base ?? 0), 0), base)}</span>
           </div>
           <div className="grid5">
             {items.map((v) => {
@@ -139,7 +143,7 @@ export default function Assets() {
             <thead><tr><th>Asset</th><th>Type</th><th>Institution / location</th><th>Acct no.</th><th className="num">Value</th><th className="num">In {base}</th><th className="num">vs last</th><th className="num">As of</th></tr></thead>
             <tbody>
               {groups.map(({ c, items }) => [
-                <tr key={c.id} className="group"><td colSpan={5}><span style={{ display: "inline-flex", gap: 8, alignItems: "center" }}><Icon name={c.icon} size={15} color={c.color} />{c.name} <span className="mut" style={{ fontWeight: 400 }}>{items.length}</span></span></td><td className="num">{c.is_liability ? "−" : ""}{money(items.reduce((s, v) => s + (v.base ?? 0), 0), base)}</td><td colSpan={2} /></tr>,
+                <tr key={c.id} className="group"><td colSpan={inCur ? 4 : 5}><span style={{ display: "inline-flex", gap: 8, alignItems: "center" }}><Icon name={c.icon} size={15} color={c.color} />{c.name} <span className="mut" style={{ fontWeight: 400 }}>{items.length}</span></span></td>{inCur && <td className="num">{c.is_liability ? "−" : ""}{money(Math.abs(native(items)), inCur)}</td>}<td className="num">{c.is_liability ? "−" : ""}{money(items.reduce((s, v) => s + (v.base ?? 0), 0), base)}</td><td colSpan={2} /></tr>,
                 ...items.map((v) => {
                   const a = v.asset, ch = change(v);
                   return (
@@ -156,7 +160,7 @@ export default function Assets() {
                   );
                 }),
               ])}
-              <tr><td colSpan={5} style={{ fontWeight: 700, borderTop: "2px solid #E5E7EB" }}>Total · {filtered.length} shown</td><td className="num" style={{ fontWeight: 700, borderTop: "2px solid #E5E7EB" }}>{money(total, base)}</td><td colSpan={2} style={{ borderTop: "2px solid #E5E7EB" }} /></tr>
+              <tr><td colSpan={inCur ? 4 : 5} style={{ fontWeight: 700, borderTop: "2px solid #E5E7EB" }}>Total · {filtered.length} shown</td>{inCur && <td className="num" style={{ fontWeight: 700, borderTop: "2px solid #E5E7EB" }}>{money(nativeTotal, inCur)}</td>}<td className="num" style={{ fontWeight: 700, borderTop: "2px solid #E5E7EB" }}>{money(total, base)}</td><td colSpan={2} style={{ borderTop: "2px solid #E5E7EB" }} /></tr>
             </tbody>
           </table>
         </div>
