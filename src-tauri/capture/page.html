@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Ledgerly · Add photos</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f4f5f7; color: #111827; }
+  main { max-width: 520px; margin: 0 auto; padding: max(18px, env(safe-area-inset-top)) 18px 40px; }
+  .brand { display: flex; gap: 10px; align-items: center; font-weight: 700; font-size: 17px; }
+  .logo { width: 30px; height: 30px; border-radius: 9px; background: linear-gradient(135deg,#14b8a6,#2563eb); }
+  .card { background: #fff; border-radius: 16px; padding: 16px; margin-top: 14px; box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+  .lbl { font-size: 12px; font-weight: 700; color: #6b7280; text-transform: uppercase; letter-spacing: .05em; }
+  .target { font-size: 20px; font-weight: 700; margin-top: 4px; word-break: break-word; }
+  button, .btn { display: flex; width: 100%; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: 14px; padding: 15px; font-family: inherit; font-size: 16px; font-weight: 600; line-height: 1; margin-top: 10px; cursor: pointer; }
+  .primary { background: #2563eb; color: #fff; }
+  .soft { background: #eef2ff; color: #1e3a8a; }
+  .ghost { background: #f3f4f6; color: #111827; }
+  button:disabled { opacity: .5; }
+  input[type=file] { display: none; }
+  .row { display: flex; align-items: center; gap: 10px; }
+  .switch { margin-left: auto; width: 50px; height: 30px; border-radius: 99px; background: #d1d5db; position: relative; flex: none; }
+  .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: left .15s; }
+  .switch.on { background: #2563eb; } .switch.on::after { left: 23px; }
+  .mut { color: #6b7280; font-size: 13.5px; }
+  .log div { padding: 8px 0; border-top: 1px solid #f1f2f4; font-size: 14px; display: flex; gap: 8px; }
+  .log div:first-child { border-top: 0; }
+  .ok { color: #047857; } .bad { color: #dc2626; }
+  .queue { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 10px; }
+  .queue img { width: 100%; aspect-ratio: 3/4; object-fit: cover; border-radius: 8px; background: #e5e7eb; }
+  .ended { text-align: center; padding: 30px 10px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand"><div class="logo"></div>Ledgerly</div>
+  <div id="app">
+    <div class="card">
+      <div class="lbl">Photos go to</div>
+      <div class="target" id="target">Connecting…</div>
+      <div class="mut" id="sub">Only adds photos and PDFs. Nothing from Ledgerly is shown here.</div>
+    </div>
+    <div class="card">
+      <button class="primary" id="take">📷 Take a photo</button>
+      <button class="soft" id="pick">🖼️ Choose photos</button>
+      <button class="ghost" id="pdf">📄 Choose a PDF (Files)</button>
+      <input type="file" id="fTake" accept="image/*" capture="environment">
+      <input type="file" id="fPick" accept="image/*" multiple>
+      <input type="file" id="fPdf" accept="application/pdf,.pdf" multiple>
+      <div class="row" style="margin-top:14px" id="combineRow">
+        <div><b>Combine into one PDF</b><div class="mut">For a document with several pages</div></div>
+        <div class="switch" id="combine" role="switch" aria-checked="false" tabindex="0"></div>
+      </div>
+      <div id="queueBox" style="display:none">
+        <div class="queue" id="queue"></div>
+        <button class="primary" id="sendPdf">Send as one PDF</button>
+        <button class="ghost" id="clearQ">Clear</button>
+      </div>
+    </div>
+    <div class="card"><div class="lbl">Sent</div><div class="log" id="log"><div class="mut">Nothing yet.</div></div></div>
+    <p class="mut" style="text-align:center;margin-top:16px">🔒 Photos are encrypted on this phone before they leave it.</p>
+  </div>
+</main>
+<script>/*NACL*/</script>
+<script>
+(function () {
+  "use strict";
+  var base = location.pathname.replace(/\/$/, "");
+  var m = /k=([A-Za-z0-9_-]+)/.exec(location.hash || "");
+  var $ = function (id) { return document.getElementById(id); };
+  function b64urlToBytes(s) {
+    s = s.replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "=";
+    var bin = atob(s), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function end(msg) {
+    $("app").innerHTML = '<div class="card ended"><div style="font-size:40px">✓</div><div class="target" style="font-size:18px">' + msg + '</div><p class="mut">To add more, show a new code on the computer and scan it.</p></div>';
+    alive = false;
+  }
+  if (!m) { end("This link is missing its key."); return; }
+  var key = b64urlToBytes(m[1]);
+  // The key stays in the address after '#', which the browser never sends; keep it out of history too.
+  try { history.replaceState(null, "", base); } catch (e) {}
+  var alive = true, keep = false, combine = false, queue = [], sent = 0;
+
+  function seal(bytes) {
+    var nonce = nacl.randomBytes(24);
+    var box = nacl.secretbox(bytes, nonce, key);
+    var out = new Uint8Array(24 + box.length);
+    out.set(nonce, 0); out.set(box, 24);
+    return out;
+  }
+  function open(bytes) {
+    var r = nacl.secretbox.open(bytes.subarray(24), bytes.subarray(0, 24), key);
+    if (!r) throw new Error("bad key");
+    return r;
+  }
+  function poll() {
+    if (!alive) return;
+    fetch(base + "/t", { cache: "no-store" }).then(function (r) {
+      if (r.status === 404 || r.status === 410) { end("This session has ended."); return null; }
+      return r.arrayBuffer();
+    }).then(function (buf) {
+      if (!buf) return;
+      var j = JSON.parse(new TextDecoder().decode(open(new Uint8Array(buf))));
+      $("target").textContent = j.label;
+      keep = !!j.keep;
+    }).catch(function () { $("sub").textContent = "Can't reach the computer. Keep this phone on the same Wi-Fi."; })
+      .then(function () { if (alive) setTimeout(poll, 3000); });
+  }
+  poll();
+
+  // Photos become JPEGs of about 2,500 px (readable, much smaller), unless the computer asks for originals.
+  function toJpeg(file, max) {
+    return new Promise(function (resolve) {
+      var url = URL.createObjectURL(file), img = new Image();
+      img.onload = function () {
+        var w = img.naturalWidth, h = img.naturalHeight, s = Math.min(1, max / Math.max(w, h));
+        var c = document.createElement("canvas"); c.width = Math.round(w * s); c.height = Math.round(h * s);
+        var g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        c.toBlob(function (b) { resolve(b); }, "image/jpeg", 0.85);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); resolve(null); };
+      img.src = url;
+    });
+  }
+  function prep(file) {
+    var isImg = /^image\//.test(file.type) || /\.(heic|heif|jpe?g|png)$/i.test(file.name);
+    if (!isImg) return Promise.resolve({ blob: file, name: file.name, mime: file.type || "application/pdf" });
+    return toJpeg(file, keep ? 100000 : 2500).then(function (b) {
+      var name = (file.name || "photo").replace(/\.[^.]+$/, "") + ".jpg";
+      if (/^image\.jpg$/i.test(name)) name = "iPhone photo " + new Date().toLocaleString() + ".jpg";
+      if (b && (!keep || !/jpe?g$/i.test(file.type))) return { blob: b, name: name, mime: "image/jpeg" };
+      return { blob: file, name: file.name, mime: file.type || "image/jpeg" };
+    });
+  }
+  function logLine(text, cls) {
+    if (!sent) $("log").innerHTML = "";
+    sent++;
+    var d = document.createElement("div"); d.className = cls || ""; d.textContent = text;
+    $("log").insertBefore(d, $("log").firstChild);
+  }
+  function upload(item, meta) {
+    return item.blob.arrayBuffer().then(function (buf) {
+      var head = new TextEncoder().encode(JSON.stringify(meta));
+      var body = new Uint8Array(4 + head.length + buf.byteLength);
+      new DataView(body.buffer).setUint32(0, head.length);
+      body.set(head, 4); body.set(new Uint8Array(buf), 4 + head.length);
+      return fetch(base + "/u", { method: "POST", body: seal(body), headers: { "Content-Type": "application/octet-stream" } });
+    }).then(function (r) {
+      if (r.status === 404 || r.status === 410) { end("This session has ended."); throw new Error("ended"); }
+      if (r.status === 423) throw new Error("Ledgerly is locked on the computer. Unlock it and try again.");
+      if (!r.ok) return r.text().then(function (t) { throw new Error(t || "Not saved"); });
+    });
+  }
+  function sendFiles(files) {
+    files = Array.prototype.slice.call(files || []);
+    files.reduce(function (p, f) {
+      return p.then(function () { return prep(f); }).then(function (item) {
+        return upload(item, { name: item.name, mime: item.mime });
+      }).then(function () { logLine("✓ " + f.name.replace(/^image\./, "Photo."), "ok"); })
+        .catch(function (e) { if (alive) logLine("✗ " + f.name + ": " + e.message, "bad"); });
+    }, Promise.resolve());
+  }
+  function addToQueue(files) {
+    Array.prototype.slice.call(files || []).forEach(function (f) {
+      queue.push(f);
+      var img = document.createElement("img"); img.src = URL.createObjectURL(f); $("queue").appendChild(img);
+    });
+    $("queueBox").style.display = queue.length ? "" : "none";
+    $("sendPdf").textContent = "Send " + queue.length + " page" + (queue.length === 1 ? "" : "s") + " as one PDF";
+  }
+  function handle(files) { if (combine) addToQueue(files); else sendFiles(files); }
+  $("take").onclick = function () { $("fTake").click(); };
+  $("pick").onclick = function () { $("fPick").click(); };
+  $("pdf").onclick = function () { $("fPdf").click(); };
+  $("fTake").onchange = function (e) { handle(e.target.files); e.target.value = ""; };
+  $("fPick").onchange = function (e) { handle(e.target.files); e.target.value = ""; };
+  $("fPdf").onchange = function (e) { sendFiles(e.target.files); e.target.value = ""; };
+  function setCombine(on) { combine = on; $("combine").className = "switch" + (on ? " on" : ""); $("combine").setAttribute("aria-checked", on); }
+  $("combine").onclick = function () { setCombine(!combine); };
+  $("clearQ").onclick = function () { queue = []; $("queue").innerHTML = ""; $("queueBox").style.display = "none"; };
+  $("sendPdf").onclick = function () {
+    var pages = queue.slice(), group = Array.prototype.map.call(nacl.randomBytes(8), function (b) { return ("0" + b.toString(16)).slice(-2); }).join("");
+    $("sendPdf").disabled = true;
+    pages.reduce(function (p, f, i) {
+      return p.then(function () { return prep(f); }).then(function (item) {
+        return upload(item, { name: item.name, mime: item.mime, group: group, seq: i, count: pages.length });
+      });
+    }, Promise.resolve()).then(function () {
+      logLine("✓ " + pages.length + "-page PDF", "ok"); $("clearQ").onclick(); setCombine(false);
+    }).catch(function (e) { if (alive) logLine("✗ PDF: " + e.message, "bad"); })
+      .then(function () { $("sendPdf").disabled = false; });
+  };
+})();
+</script>
+</body>
+</html>

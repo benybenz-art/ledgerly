@@ -22,6 +22,9 @@ use tauri::{Manager, State};
 
 mod files;
 use files::{FileKeys, FILES_DIR, FOLDER_FILES_DIR};
+pub mod capture;
+use std::sync::Arc;
+use tauri::Emitter;
 
 const DB_FILE: &str = "ledgerly.db";
 const VAULT_FILE: &str = "vault.json";
@@ -137,6 +140,7 @@ impl Vault {
 }
 
 struct AppState(Mutex<Vault>);
+struct CaptureState(Mutex<Option<Arc<capture::Session>>>);
 
 fn vault_dir(app: &tauri::AppHandle) -> CmdResult<PathBuf> {
     let d = app.path().app_data_dir().map_err(err)?;
@@ -247,7 +251,10 @@ fn vault_new_recovery_key(state: State<AppState>, password: String) -> CmdResult
 }
 
 #[tauri::command]
-fn vault_lock(state: State<AppState>) -> CmdResult<()> {
+fn vault_lock(state: State<AppState>, cap: State<CaptureState>) -> CmdResult<()> {
+    if let Some(s) = cap.0.lock().map_err(err)?.take() {
+        s.stop(); // locking ends the phone session too
+    }
     let mut v = state.0.lock().map_err(err)?;
     v.close();
     Ok(())
@@ -486,6 +493,83 @@ fn files_gc(state: State<AppState>) -> CmdResult<usize> {
     c.execute("DELETE FROM attachments WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', '-30 days')", []).map_err(err)?;
     let refs: std::collections::HashSet<String> = referenced_blobs(c)?.into_iter().collect();
     Ok(files::collect_garbage(&v.files_root(), &refs))
+}
+
+// ---------- add from iPhone (QR) ----------
+
+fn new_id() -> String {
+    let mut b = [0u8; 16];
+    OsRng.fill_bytes(&mut b);
+    hex::encode(b)
+}
+
+fn capture_sink(app: tauri::AppHandle) -> capture::Sink {
+    Arc::new(move |r: &capture::Received| {
+        let state = app.state::<AppState>();
+        let v = state.0.lock().map_err(err)?;
+        let keys = v.keys.as_ref().ok_or_else(|| "LOCKED".to_string())?;
+        let c = v.conn.as_ref().ok_or_else(|| "LOCKED".to_string())?;
+        let blob = files::store(&v.files_root(), keys, &r.bytes)?;
+        let id = new_id();
+        let kind = if r.mime == "application/pdf" { "PDF" } else { "Photo" };
+        c.execute(
+            "INSERT INTO attachments (id, asset_id, policy_id, name, kind, mime, size, doc_date, data, blob, added_at) VALUES (?1,?2,NULL,?3,?4,?5,?6,NULL,NULL,?7, datetime('now'))",
+            rusqlite::params![id, r.target.asset_id, r.name, kind, r.mime, r.bytes.len() as i64, blob],
+        )
+        .map_err(err)?;
+        Ok(id)
+    })
+}
+
+/// Show the QR: starts a session, or points the running one at another asset.
+#[tauri::command]
+fn capture_start(app: tauri::AppHandle, state: State<AppState>, cap: State<CaptureState>, asset_id: Option<String>, label: String, keep_original: bool) -> CmdResult<capture::Status> {
+    {
+        let v = state.0.lock().map_err(err)?;
+        conn!(v);
+    }
+    let mut cur = cap.0.lock().map_err(err)?;
+    let target = capture::Target { asset_id, label };
+    if let Some(s) = cur.as_ref().filter(|s| !s.stopped()) {
+        *s.target.lock().map_err(err)? = target;
+        s.keep_original.store(keep_original, std::sync::atomic::Ordering::SeqCst);
+        return Ok(s.status());
+    }
+    let ip = capture::lan_ip()?;
+    let a2 = app.clone();
+    let notify: capture::Notify = Arc::new(move |e| {
+        let _ = a2.emit("capture", &e);
+    });
+    let s = capture::start(ip, target, keep_original, capture_sink(app), notify)?;
+    let st = s.status();
+    *cur = Some(s);
+    Ok(st)
+}
+
+/// "Send iPhone photos here": same session, new destination. No new scan needed.
+#[tauri::command]
+fn capture_switch(cap: State<CaptureState>, asset_id: Option<String>, label: String) -> CmdResult<capture::Status> {
+    let cur = cap.0.lock().map_err(err)?;
+    let s = cur.as_ref().filter(|s| !s.stopped()).ok_or("The phone session has ended. Show a new code.")?;
+    *s.target.lock().map_err(err)? = capture::Target { asset_id, label };
+    Ok(s.status())
+}
+
+#[tauri::command]
+fn capture_stop(cap: State<CaptureState>) -> CmdResult<()> {
+    if let Some(s) = cap.0.lock().map_err(err)?.take() {
+        s.stop();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn capture_status(cap: State<CaptureState>) -> CmdResult<capture::Status> {
+    let cur = cap.0.lock().map_err(err)?;
+    Ok(match cur.as_ref().filter(|s| !s.stopped()) {
+        Some(s) => s.status(),
+        None => capture::Status { active: false, url: None, target: None, received: 0, idle_seconds: 0 },
+    })
 }
 
 // ---------- backups ----------
@@ -743,6 +827,7 @@ pub fn run() {
         .setup(|app| {
             let dir = vault_dir(app.handle())?;
             app.manage(AppState(Mutex::new(Vault { conn: None, keys: None, dir })));
+            app.manage(CaptureState(Mutex::new(None)));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -762,6 +847,10 @@ pub fn run() {
             files_migrate,
             files_status,
             files_gc,
+            capture_start,
+            capture_switch,
+            capture_stop,
+            capture_status,
             open_mail,
             backup_now,
             backup_save,

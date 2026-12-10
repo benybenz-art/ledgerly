@@ -5,14 +5,18 @@ import { Icon } from "./Icon";
 import { Modal } from "./ui";
 import { backend, b64encode, b64decode, friendlyError } from "../lib/db";
 import { saveBytes, pickFile } from "../lib/files";
+import { saveBatch } from "../lib/repo";
 import type { AttachmentMeta } from "../lib/types";
 import { prepareFile, makeThumb } from "../lib/images";
+import { AssetPicker } from "./AssetPicker";
+import { openCapture, sendCaptureHere, useCaptureStatus, combineAttachments } from "./Capture";
 
 const MAX_FILE = 25 * 1024 * 1024;
 
-export function Files({ assetId, policyId, kinds, title = "Files" }: { assetId?: string; policyId?: string; kinds: string[]; title?: string }) {
+export function Files({ assetId, policyId, kinds, title = "Files", inbox }: { assetId?: string; policyId?: string; kinds: string[]; title?: string; inbox?: boolean }) {
   const { data, reload, toast } = useApp();
-  const files = data.attachments.filter((f) => (assetId ? f.asset_id === assetId : f.policy_id === policyId));
+  const files = data.attachments.filter((f) => (inbox ? !f.asset_id && !f.policy_id : assetId ? f.asset_id === assetId : f.policy_id === policyId));
+  const [filing, setFiling] = useState<AttachmentMeta | null>(null);
   const [filter, setFilter] = useState<string | null>(null);
   const [over, setOver] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -20,6 +24,13 @@ export function Files({ assetId, policyId, kinds, title = "Files" }: { assetId?:
   const [kind, setKind] = useState(kinds[0] ?? "Other");
   const [docDate, setDocDate] = useState("");
   const [open, setOpen] = useState<AttachmentMeta | null>(null);
+  const [selecting, setSelecting] = useState(false);
+  const [sel, setSel] = useState<string[]>([]);
+  const [combining, setCombining] = useState(false);
+  const cap = useCaptureStatus();
+  const asset = assetId ? data.assets.find((a) => a.id === assetId) : null;
+  const capHere = !!cap?.active && cap.target?.asset_id === assetId;
+  const isImage = (f: AttachmentMeta) => (f.mime ?? "").startsWith("image/");
   const [keepOriginal, setKeepOriginal] = useState(() => localStorage.getItem("keepOriginal") === "1");
   const shown = files.filter((f) => !filter || f.kind === filter);
   const kindsUsed = [...new Set(files.map((f) => f.kind))];
@@ -59,10 +70,25 @@ export function Files({ assetId, policyId, kinds, title = "Files" }: { assetId?:
           </div>
         )}
         <span style={{ flex: 1 }} />
-        <button className="btn ghost" onClick={async () => { const fs = await pickFile("image/*,application/pdf,.pdf,.jpg,.jpeg,.png,.heic", true); if (fs.length) setPending(fs); }}><Icon name="plus" size={14} /> Add file</button>
+        {files.filter(isImage).length >= 2 && !selecting && <button className="btn ghost" onClick={() => { setSelecting(true); setSel([]); }}>Combine into PDF…</button>}
+        {selecting && <>
+          <span className="mut" style={{ fontSize: 13 }}>{sel.length ? `${sel.length} selected, in this order` : "Click photos in page order"}</span>
+          <button className="pill" onClick={() => { setSelecting(false); setSel([]); }}>Cancel</button>
+          <button className="btn" disabled={sel.length < 2} onClick={() => setCombining(true)}>Combine {sel.length || ""}</button>
+        </>}
+        {inbox && !selecting && (cap?.active && cap.target?.asset_id != null
+          ? <button className="btn ghost" onClick={async () => { try { await sendCaptureHere({ assetId: null, label: "Inbox (file them later)" }); toast("iPhone photos now go to the Inbox"); } catch (e) { toast(friendlyError(e), "error"); } }}><Icon name="camera" size={14} /> Send iPhone photos here</button>
+          : <button className="btn ghost" onClick={() => openCapture({ assetId: null, label: "Inbox (file them later)" })}><Icon name="camera" size={14} /> {cap?.active ? "iPhone connected" : "Add from iPhone"}</button>)}
+        {asset && !selecting && (cap?.active && !capHere
+          ? <button className="btn ghost" onClick={async () => { try { await sendCaptureHere({ assetId: asset.id, label: asset.name }); toast(`iPhone photos now go to ${asset.name}`); } catch (e) { toast(friendlyError(e), "error"); } }}><Icon name="camera" size={14} /> Send iPhone photos here</button>
+          : <button className="btn ghost" onClick={() => openCapture({ assetId: asset.id, label: asset.name })}><Icon name="camera" size={14} /> {capHere ? "iPhone connected" : "Add from iPhone"}</button>)}
+        {!selecting && <button className="btn ghost" onClick={async () => { const fs = await pickFile("image/*,application/pdf,.pdf,.jpg,.jpeg,.png,.heic", true); if (fs.length) setPending(fs); }}><Icon name="plus" size={14} /> Add file</button>}
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(118px, 1fr))", gap: 12, marginTop: 14 }}>
-        {shown.map((f) => <Tile key={f.id} f={f} onClick={() => setOpen(f)} />)}
+        {shown.filter((f) => !selecting || isImage(f)).map((f) => (
+          <Tile key={f.id} f={f} order={selecting ? sel.indexOf(f.id) + 1 : 0} selecting={selecting}
+            onClick={() => selecting ? setSel((x) => (x.includes(f.id) ? x.filter((y) => y !== f.id) : [...x, f.id])) : setOpen(f)} />
+        ))}
         <div className={"drop" + (over ? " over" : "")}
           onClick={async () => { const fs = await pickFile("image/*,application/pdf,.pdf,.jpg,.jpeg,.png,.heic", true); if (fs.length) setPending(fs); }}
           onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
@@ -89,7 +115,15 @@ export function Files({ assetId, policyId, kinds, title = "Files" }: { assetId?:
           <div className="modal-foot"><button className="pill" onClick={() => setPending(null)}>Cancel</button><button className="btn" disabled={busy} onClick={upload}>{busy ? "Encrypting…" : "Add"}</button></div>
         </Modal>
       )}
-      {open && <Viewer f={open} onClose={() => setOpen(null)} onDeleted={async () => { await (await backend()).execute("UPDATE attachments SET deleted_at=datetime('now') WHERE id=?", [open.id]); await reload(); setOpen(null); toast("Moved to the trash. You can restore it for 30 days in Settings → Backups & files."); }} />}
+      {combining && <CombineDialog ids={sel} onClose={() => setCombining(false)} onDone={async (ids, name, trash) => {
+        try {
+          await combineAttachments(ids, name, assetId ?? null, policyId ?? null, trash ? "trash" : "keep");
+          await reload(); toast(`Combined ${ids.length} pages into ${name}.pdf${trash ? ". The separate photos are in the trash for 30 days." : ""}`);
+          setCombining(false); setSelecting(false); setSel([]);
+        } catch (e) { toast(friendlyError(e), "error"); }
+      }} />}
+      {filing && <FileItDialog f={filing} onClose={() => setFiling(null)} />}
+      {open && <Viewer f={open} onFile={inbox ? () => { setFiling(open); setOpen(null); } : undefined} onClose={() => setOpen(null)} onDeleted={async () => { await (await backend()).execute("UPDATE attachments SET deleted_at=datetime('now') WHERE id=?", [open.id]); await reload(); setOpen(null); toast("Moved to the trash. You can restore it for 30 days in Settings → Backups & files."); }} />}
     </div>
   );
 }
@@ -150,11 +184,12 @@ function useThumbUrl(f: AttachmentMeta, enabled: boolean) {
   return url;
 }
 
-function Tile({ f, onClick }: { f: AttachmentMeta; onClick: () => void }) {
+function Tile({ f, onClick, selecting, order = 0 }: { f: AttachmentMeta; onClick: () => void; selecting?: boolean; order?: number }) {
   const isImg = (f.mime ?? "").startsWith("image/");
   const url = useThumbUrl(f, isImg);
   return (
-    <div className="tile" onClick={onClick} title={f.name}>
+    <div className={"tile" + (order ? " sel" : "")} onClick={onClick} title={f.name} style={{ position: "relative" }}>
+      {selecting && <span className="selbox"><span className="chip" style={{ background: order ? "#2563EB" : "#fff", color: order ? "#fff" : "#6B7280", border: "1px solid #E5E7EB" }}>{order || "+"}</span></span>}
       <div className="thumb">{url ? <img src={url} alt="" /> : <Icon name="file" size={30} color="#94A3B8" />}</div>
       <div style={{ padding: "8px 10px" }}>
         <div className="ellipsis" style={{ fontSize: 12.5, fontWeight: 600 }}>{f.name}</div>
@@ -164,7 +199,7 @@ function Tile({ f, onClick }: { f: AttachmentMeta; onClick: () => void }) {
   );
 }
 
-function Viewer({ f, onClose, onDeleted }: { f: AttachmentMeta; onClose: () => void; onDeleted: () => void }) {
+function Viewer({ f, onClose, onDeleted, onFile }: { f: AttachmentMeta; onClose: () => void; onDeleted: () => void; onFile?: () => void }) {
   const url = useBlobUrl(f, true);
   const [sure, setSure] = useState(false);
   const isImg = (f.mime ?? "").startsWith("image/");
@@ -188,9 +223,63 @@ function Viewer({ f, onClose, onDeleted }: { f: AttachmentMeta; onClose: () => v
         {!sure ? <button className="btn ghost" style={{ color: "#DC2626", marginRight: "auto" }} onClick={() => setSure(true)}><Icon name="trash" size={14} /> Delete</button>
           : <button className="btn danger" style={{ marginRight: "auto" }} onClick={onDeleted}>Move to trash</button>}
         <button className="pill" onClick={save}><Icon name="download" size={15} /> Save a copy</button>
+        {onFile && <button className="pill" onClick={onFile}><Icon name="folder" size={15} /> Move to an asset…</button>}
         <button className="btn" onClick={onClose}>Close</button>
       </div>
     </Modal>
   );
 }
 
+
+function CombineDialog({ ids, onClose, onDone }: { ids: string[]; onClose: () => void; onDone: (ids: string[], name: string, trash: boolean) => Promise<void> }) {
+  const { data } = useApp();
+  const [order, setOrder] = useState(ids);
+  const [name, setName] = useState("Scanned document");
+  const [trash, setTrash] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const move = (i: number, d: number) => setOrder((o) => { const n = [...o]; const j = i + d; if (j < 0 || j >= n.length) return o; [n[i], n[j]] = [n[j], n[i]]; return n; });
+  return (
+    <Modal title="Combine into one PDF" onClose={onClose}>
+      <div className="field"><label>File name</label><input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} /></div>
+      <div className="field"><label>Page order</label>
+        <div style={{ border: "1px solid #EEF0F3", borderRadius: 10 }}>
+          {order.map((id, i) => {
+            const f = data.attachments.find((x) => x.id === id);
+            return (
+              <div key={id} className="setrow">
+                <b style={{ width: 22 }}>{i + 1}</b>
+                <span className="ellipsis" style={{ flex: 1 }}>{f?.name}</span>
+                <button className="iconbtn sm" disabled={i === 0} title="Move up" onClick={() => move(i, -1)}><Icon name="up" size={15} /></button>
+                <button className="iconbtn sm" disabled={i === order.length - 1} title="Move down" onClick={() => move(i, 1)}><Icon name="down" size={15} /></button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13.5 }}><input type="checkbox" checked={trash} onChange={(e) => setTrash(e.target.checked)} /> Move the separate photos to the trash afterwards</label>
+      <div className="modal-foot"><button className="pill" onClick={onClose}>Cancel</button>
+        <button className="btn" disabled={busy || !name.trim()} onClick={async () => { setBusy(true); await onDone(order, name.trim(), trash); setBusy(false); }}>{busy ? "Combining…" : `Make a ${order.length}-page PDF`}</button></div>
+    </Modal>
+  );
+}
+
+/** Inbox: file a photo under an asset. */
+function FileItDialog({ f, onClose }: { f: AttachmentMeta; onClose: () => void }) {
+  const { data, reload, toast } = useApp();
+  const [kind, setKind] = useState(f.kind);
+  const [assetId, setAssetId] = useState<string | null>(null);
+  const a = assetId ? data.assets.find((x) => x.id === assetId) : null;
+  const kinds = a ? [...new Set([...(data.categories.find((c) => c.id === a.category_id)?.doc_kinds ?? []), "Photo", "Other"])] : [];
+  return (
+    <Modal title={`Move “${f.name}” to an asset`} onClose={onClose} wide>
+      {!a ? <AssetPicker value={[]} onChange={(ids) => setAssetId(ids[0] ?? null)} /> : (
+        <>
+          <div style={{ fontSize: 15 }}>To <b>{a.name}</b> <button className="btn ghost" onClick={() => setAssetId(null)}>Change</button></div>
+          <div className="field"><label>What is it?</label><div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>{kinds.map((k) => <button key={k} className={"filter" + (kind === k ? " on" : "")} onClick={() => setKind(k)}>{k}</button>)}</div></div>
+        </>
+      )}
+      <div className="modal-foot"><button className="pill" onClick={onClose}>Cancel</button>
+        <button className="btn" disabled={!a} onClick={async () => { await saveBatch([{ sql: "UPDATE attachments SET asset_id=?, kind=? WHERE id=?", params: [a!.id, kind, f.id] }]); await reload(); toast(`Moved to ${a!.name}`); onClose(); }}>Move here</button></div>
+    </Modal>
+  );
+}

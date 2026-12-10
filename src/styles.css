@@ -134,3 +134,8 @@ textarea.input { height: auto; padding: 10px 12px; resize: vertical; }
 .setrow:first-child { border-top: none; }
 .setrow.click { cursor: pointer; }
 .setrow.click:hover { background: #fafafa; }
+.capture-pill { position: fixed; left: 50%; transform: translateX(-50%); bottom: 22px; z-index: 40; display: flex; gap: 10px; align-items: center; background: #111827; color: #fff; padding: 8px 8px 8px 16px; border-radius: 999px; box-shadow: 0 10px 30px rgba(17,24,39,.25); font-size: 13.5px; max-width: calc(100vw - 300px); }
+.capture-pill .pill { padding: 6px 12px; background: #1f2937; color: #fff; border-color: #374151; }
+.capture-pill .btn { padding: 6px 14px; }
+.tile.sel { outline: 2.5px solid #2563eb; outline-offset: 1px; }
+.tile .selbox { position: absolute; top: 8px; left: 8px; }

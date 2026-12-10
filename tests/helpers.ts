@@ -20,7 +20,7 @@ export async function memoryBackend(): Promise<Backend> {
       try { for (const s of stmts) db.run(s.sql, norm(s.params)); db.exec("COMMIT"); } catch (e) { db.exec("ROLLBACK"); throw e; }
       return stmts.length;
     },
-    attachmentPut: no as any, attachmentGet: no as any, openMail: no as any, backupNow: no as any, backupSave: no as any, filesMigrate: no as any, filesStatus: no as any, filesGc: no as any, backupList: async () => [], backupRestore: no as any,
+    attachmentPut: no as any, attachmentGet: no as any, openMail: no as any, captureStart: no as any, captureSwitch: no as any, captureStop: no as any, captureStatus: no as any, onCapture: no as any, backupNow: no as any, backupSave: no as any, filesMigrate: no as any, filesStatus: no as any, filesGc: no as any, backupList: async () => [], backupRestore: no as any,
     pickSavePath: async () => null, pickFolder: async () => null, pickOpenPath: async () => null, writeFile: no as any, readFile: no as any,
   };
 }

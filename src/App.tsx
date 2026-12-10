@@ -9,6 +9,7 @@ import { dueSoon } from "./lib/reminders";
 import { latestDate } from "./lib/valuation";
 import { setHidden as setFmtHidden, today } from "./lib/format";
 import { Icon } from "./components/Icon";
+import { CaptureHost } from "./components/Capture";
 import LockScreen from "./screens/Lock";
 import Overview from "./screens/Overview";
 import Assets from "./screens/Assets";
@@ -243,6 +244,7 @@ export default function App() {
           {route.name === "insurance" && <Insurance id={route.id} />}
         </main>
       </div>
+      <CaptureHost />
       {toastMsg && <div className={"toast" + (toastMsg.kind === "error" ? " error" : "")}>{toastMsg.msg}</div>}
     </AppCtx.Provider>
   );

@@ -9,6 +9,12 @@ export interface Stmt { sql: string; params?: Param[] }
 export interface VaultStatus { exists: boolean; unlocked: boolean; folder: string }
 /** What a backup holds: `safe` of `total` vault files are in it (or in its Ledgerly-files folder). */
 export interface BackupResult { path: string; total: number; safe: number; copied: number }
+export interface CaptureTarget { asset_id: string | null; label: string }
+export interface CaptureStatus { active: boolean; url: string | null; target: CaptureTarget | null; received: number; idle_seconds: number }
+export type CaptureEvent =
+  | { type: "received"; id: string; asset_id: string | null }
+  | { type: "group_done"; group: string; ids: string[]; asset_id: string | null }
+  | { type: "ended"; reason: string };
 export interface FilesStatus { referenced: number; present: number; missing: string[]; bytes: number; db_bytes: number }
 
 export interface Backend {
@@ -31,6 +37,12 @@ export interface Backend {
   filesStatus(deep?: boolean): Promise<FilesStatus>;
   /** Empty trash older than 30 days and remove unreferenced files. */
   filesGc(): Promise<number>;
+  /** Add from iPhone: show the QR (starts or retargets the session). */
+  captureStart(assetId: string | null, label: string, keepOriginal: boolean): Promise<CaptureStatus>;
+  captureSwitch(assetId: string | null, label: string): Promise<CaptureStatus>;
+  captureStop(): Promise<void>;
+  captureStatus(): Promise<CaptureStatus>;
+  onCapture(cb: (e: CaptureEvent) => void): Promise<() => void>;
   /** Open a mailto: link in the person's mail app. */
   openMail(url: string): Promise<void>;
   backupNow(folder?: string | null): Promise<BackupResult>;
@@ -78,6 +90,14 @@ async function tauriBackend(): Promise<Backend> {
     filesStatus: (deep = false) => invoke("files_status", { deep }),
     filesGc: () => invoke("files_gc"),
     openMail: (url) => invoke("open_mail", { url }),
+    captureStart: (assetId, label, keepOriginal) => invoke("capture_start", { assetId, label, keepOriginal }),
+    captureSwitch: (assetId, label) => invoke("capture_switch", { assetId, label }),
+    captureStop: () => invoke("capture_stop"),
+    captureStatus: () => invoke("capture_status"),
+    onCapture: async (cb) => {
+      const { listen } = await import("@tauri-apps/api/event");
+      return listen<CaptureEvent>("capture", (e) => cb(e.payload));
+    },
     backupNow: (folder) => invoke("backup_now", { folder: folder ?? null }),
     backupSave: (path, everything) => invoke("backup_save", { path, everything }),
     backupList: () => invoke("backup_list"),
@@ -172,6 +192,15 @@ async function browserBackend(): Promise<Backend> {
     openMail: async (url) => {
       window.location.href = url;
     },
+    captureStart: async () => {
+      throw new Error("Adding from iPhone works in the desktop app.");
+    },
+    captureSwitch: async () => {
+      throw new Error("Adding from iPhone works in the desktop app.");
+    },
+    captureStop: async () => {},
+    captureStatus: async () => ({ active: false, url: null, target: null, received: 0, idle_seconds: 0 }),
+    onCapture: async () => () => {},
     backupNow: async () => ({ path: "(browser preview: backups are made in the desktop app)", total: 0, safe: 0, copied: 0 }),
     backupSave: async (path) => ({ path, total: 0, safe: 0, copied: 0 }),
     backupList: async () => [],

@@ -10,6 +10,8 @@ import AssetForm from "./AssetForm";
 import { Row, DoneDialog, ReminderForm } from "./Reminders";
 import { dueSoon } from "../lib/reminders";
 import { today } from "../lib/format";
+import { Files } from "../components/Files";
+import { openCapture } from "../components/Capture";
 import type { Reminder } from "../lib/types";
 
 function shift(date: string, months: number) {
@@ -97,6 +99,7 @@ export default function Overview() {
         <button className="iconbtn" title={hidden ? "Show amounts" : "Hide amounts"} onClick={() => setHidden(!hidden)}><Icon name={hidden ? "eyeoff" : "eye"} /></button>
         <button className="btn" onClick={() => go({ name: "update" })}><Icon name="edit" size={16} color="#fff" /> Update values</button>
       </div>
+      {isDesktop && <InboxCard />}
       {needOffsite && (
         <div className="card" style={{ background: "#FFF7ED", borderColor: "#FED7AA", display: "flex", gap: 12, alignItems: "center", padding: "12px 16px" }}>
           <Icon name="alert" size={17} color="#C2410C" />
@@ -189,4 +192,20 @@ export default function Overview() {
       </div>
     </>
   );
+}
+
+/** Photos sent from the iPhone to the Inbox, waiting to be filed under an asset. */
+function InboxCard() {
+  const { data } = useApp();
+  const n = data.attachments.filter((a) => !a.asset_id && !a.policy_id).length;
+  if (!n) {
+    return (
+      <div className="card" style={{ display: "flex", gap: 12, alignItems: "center", padding: "12px 16px" }}>
+        <Icon name="inbox" size={17} color="#6B7280" />
+        <div style={{ flex: 1, fontSize: 13.5 }}>Snap papers with your iPhone now and file them later.</div>
+        <button className="pill" onClick={() => openCapture({ assetId: null, label: "Inbox (file them later)" })}><Icon name="camera" size={14} /> Add from iPhone</button>
+      </div>
+    );
+  }
+  return <Files inbox kinds={["Photo", "PDF", "Other"]} title={`Inbox · ${n} to file`} />;
 }
