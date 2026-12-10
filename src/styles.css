@@ -109,3 +109,17 @@ textarea.input { height: auto; padding: 10px 12px; resize: vertical; }
 .kbd { font-size: 11.5px; border: 1px solid #e5e7eb; border-radius: 6px; padding: 2px 6px; color: #6b7280; }
 .hl { background: #eff4ff !important; box-shadow: inset 3px 0 0 #2563eb; }
 .nav .badge { margin-left: auto; background: #dc2626; color: #fff; font-size: 11px; font-weight: 700; border-radius: 999px; padding: 1px 7px; }
+
+/* asset picker */
+.filter.sm { padding: 5px 10px; font-size: 12.5px; }
+.picker-list { max-height: 440px; overflow: auto; border: 1px solid #eef0f3; border-radius: 12px; background: #fff; }
+.picker-head { position: sticky; top: 0; z-index: 1; background: #f9fafb; padding: 6px 12px; font-size: 11.5px; font-weight: 700; color: #6b7280; text-transform: uppercase; letter-spacing: .04em; border-bottom: 1px solid #f1f2f4; }
+.picker-row { display: flex; gap: 10px; align-items: center; padding: 8px 12px; border-top: 1px solid #f6f7f9; cursor: pointer; }
+.picker-row.active { background: #f3f6ff; }
+.picker-row.on { background: #eef4ff; }
+.picker-row.on.active { background: #e3ecff; }
+.tick { width: 18px; height: 18px; border-radius: 5px; border: 1.5px solid #cbd5e1; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.tick.on { background: #2563eb; border-color: #2563eb; }
+.tag { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 5px; border-radius: 999px; background: #f3f4f6; font-size: 13px; font-weight: 500; max-width: 100%; }
+.tag button { display: inline-flex; padding: 2px; border-radius: 50%; color: #6b7280; }
+.tag button:hover { background: #e5e7eb; color: #111827; }

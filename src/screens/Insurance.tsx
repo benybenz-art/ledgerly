@@ -5,11 +5,12 @@ import { Modal, MoneyInput, parseMoney, toTyping, Empty, AssetIcon } from "../co
 import { money, fmtDate, today, uid } from "../lib/format";
 import { saveBatch, policySaveStmts } from "../lib/repo";
 import { CURRENCIES } from "../lib/currencies";
-import { matches } from "../lib/search";
 import { valueOf, rateOn } from "../lib/valuation";
 import { daysUntil, addMonths } from "../lib/reminders";
 import type { Data, Policy } from "../lib/types";
 import { Files } from "../components/Files";
+import { AssetPicker, AssetTag } from "../components/AssetPicker";
+import { startCategory } from "../lib/picker";
 
 export const POLICY_KINDS = ["Fire", "Earthquake", "Flood / typhoon", "Comprehensive", "Life", "Health", "Vehicle", "Personal accident", "Other"];
 const FREQ: Record<Policy["premium_freq"], string> = { monthly: "per month", quarterly: "per quarter", semiannual: "every 6 months", yearly: "per year", single: "one-time" };
@@ -43,6 +44,8 @@ export default function Insurance({ id }: { id?: string }) {
   const { data, go } = useApp();
   const [edit, setEdit] = useState<Policy | null>(id ? data.policies.find((p) => p.id === id) ?? null : null);
   const [showExpired, setShowExpired] = useState(false);
+  const [view, setView] = useState<"policy" | "asset">(() => (localStorage.getItem("insuranceView") as any) || "policy");
+  const changeView = (v: "policy" | "asset") => { setView(v); localStorage.setItem("insuranceView", v); };
   const t = today();
   const active = data.policies.filter((p) => p.status === "active");
   const expired = data.policies.filter((p) => p.status !== "active");
@@ -60,6 +63,12 @@ export default function Insurance({ id }: { id?: string }) {
       <div className="top">
         <div><h1>Insurance</h1><div className="sub">Every policy, what it covers and when it renews. One policy can cover several assets, and an asset can have several policies.</div></div>
         <div className="sp" />
+        {data.policies.length > 0 && (
+          <div className="seg">
+            <button className={view === "policy" ? "on" : ""} onClick={() => changeView("policy")}><Icon name="umbrella" size={14} /> By policy</button>
+            <button className={view === "asset" ? "on" : ""} onClick={() => changeView("asset")}><Icon name="grid" size={14} /> By asset</button>
+          </div>
+        )}
         <button className="btn" onClick={() => setEdit(blankPolicy(data))}><Icon name="plus" size={16} color="#fff" /> Add policy</button>
       </div>
       {data.policies.length > 0 && (
@@ -74,6 +83,8 @@ export default function Insurance({ id }: { id?: string }) {
           <div style={{ maxWidth: 460, lineHeight: 1.6 }}>Add each insurance policy once, link it to the property, vehicle or person it covers, and attach the policy PDF and receipts. Ledgerly reminds you before it ends.</div>
           <button className="btn" onClick={() => setEdit(blankPolicy(data))}><Icon name="plus" size={16} color="#fff" /> Add policy</button>
         </Empty></div>
+      ) : view === "asset" ? (
+        <ByAsset onOpen={setEdit} onAdd={(assetId) => setEdit(blankPolicy(data, [assetId]))} />
       ) : (
         <div className="card" style={{ padding: 0 }}>
           <table className="tbl">
@@ -103,19 +114,65 @@ export default function Insurance({ id }: { id?: string }) {
   );
 }
 
+/** One row per insured asset: its policies, total cover against its value. Uninsured properties and vehicles are listed too. */
+function ByAsset({ onOpen, onAdd }: { onOpen: (p: Policy) => void; onAdd: (assetId: string) => void }) {
+  const { data, asOf, go } = useApp();
+  const rows = data.assets
+    .filter((a) => a.status !== "closed" && !data.categories.find((c) => c.id === a.category_id)?.is_liability)
+    .map((a) => {
+      const { total, policies } = coverageFor(data, a.id, asOf);
+      const act = policies.filter((p) => p.status === "active" && (!p.end_date || p.end_date >= asOf));
+      return { a, total, act, v: valueOf(data, a, asOf) };
+    });
+  const insured = rows.filter((r) => r.act.length);
+  const uninsured = rows.filter((r) => !r.act.length && (r.a.category_id === "property" || /vehic|car|auto/i.test(data.types.find((t) => t.id === r.a.type_id)?.name ?? "")));
+  const Row = ({ r }: { r: (typeof rows)[number] }) => {
+    const pct = r.v.amount && r.total ? Math.round((r.total / r.v.amount) * 100) : null;
+    return (
+      <tr className="rowlink" data-nav tabIndex={0} onClick={() => go({ name: "asset", id: r.a.id })}>
+        <td><span style={{ display: "flex", gap: 10, alignItems: "center" }}><AssetIcon data={data} asset={r.a} size={26} /><span><b style={{ fontWeight: 600 }}>{r.a.name}</b><div className="mut" style={{ fontSize: 12 }}>{r.a.code ?? ""}</div></span></span></td>
+        <td>
+          {r.act.length ? r.act.map((p) => (
+            <button key={p.id} className="chip blue" style={{ marginRight: 6, marginBottom: 2 }} onClick={(e) => { e.stopPropagation(); onOpen(p); }}>{p.insurer}{p.kind ? ` (${p.kind})` : ""}</button>
+          )) : <span className="chip warn" style={{ fontSize: 11.5 }}>No active policy</span>}
+        </td>
+        <td className="num">{r.act.length ? money(r.total, r.a.currency) : "—"}</td>
+        <td className="num">{r.v.amount != null ? money(r.v.amount, r.a.currency) : "—"}{pct != null && <div className="mut" style={{ fontSize: 12 }}>covered {pct}%</div>}</td>
+        <td className="num"><button className="pill" style={{ fontSize: 12.5, padding: "5px 10px" }} onClick={(e) => { e.stopPropagation(); onAdd(r.a.id); }}><Icon name="plus" size={12} /> Policy</button></td>
+      </tr>
+    );
+  };
+  return (
+    <div className="card" style={{ padding: 0 }}>
+      <table className="tbl">
+        <thead><tr><th>Asset</th><th>Insured by</th><th className="num">Total cover</th><th className="num">Value</th><th /></tr></thead>
+        <tbody>
+          {insured.map((r) => <Row key={r.a.id} r={r} />)}
+          {uninsured.length > 0 && <tr className="group"><td colSpan={5}>Properties and vehicles without an active policy <span className="mut" style={{ fontWeight: 400 }}>{uninsured.length}</span></td></tr>}
+          {uninsured.map((r) => <Row key={r.a.id} r={r} />)}
+          {!insured.length && !uninsured.length && <tr><td colSpan={5} className="mut">No active policies are linked to an asset yet.</td></tr>}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export function PolicyForm({ p: init, onClose }: { p: Policy; onClose: () => void }) {
-  const { data, reload, toast, asOf } = useApp();
+  const { data, reload, toast } = useApp();
   const [p, setP] = useState<Policy>(init);
   const [coverage, setCoverage] = useState(toTyping(init.coverage));
   const [premium, setPremium] = useState(toTyping(init.premium));
-  const [q, setQ] = useState("");
   const [err, setErr] = useState("");
+  const [picking, setPicking] = useState(!init.asset_ids.length);
   const [confirmDel, setConfirmDel] = useState(false);
   const exists = data.policies.some((x) => x.id === p.id);
   const set = <K extends keyof Policy>(k: K, v: Policy[K]) => setP((x) => ({ ...x, [k]: v }));
-  const candidates = data.assets.filter((a) => !data.categories.find((c) => c.id === a.category_id)?.is_liability && (a.status !== "closed" || p.asset_ids.includes(a.id)));
-  const shown = q ? candidates.filter((a) => matches(q, [a.name, a.code, a.institution, a.account_no])) : candidates;
-  const toggle = (id: string) => set("asset_ids", p.asset_ids.includes(id) ? p.asset_ids.filter((x) => x !== id) : [...p.asset_ids, id]);
+  const coversSummary = (() => {
+    const names = p.asset_ids.map((id) => data.assets.find((a) => a.id === id)?.name).filter(Boolean) as string[];
+    if (!names.length) return "Not linked to any asset yet.";
+    const shown = names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${names.length - 3} more` : "");
+    return `Covers ${names.length} asset${names.length > 1 ? "s" : ""}: ${shown}`;
+  })();
 
   const save = async () => {
     if (!p.insurer.trim()) return setErr("Type the insurance company.");
@@ -161,23 +218,17 @@ export function PolicyForm({ p: init, onClose }: { p: Policy; onClose: () => voi
       </div>
 
       <div className="field">
-        <label>Covers ({p.asset_ids.length} selected)</label>
-        <input className="input" value={q} placeholder="Find an asset" onChange={(e) => setQ(e.target.value)} />
-        <div style={{ maxHeight: 190, overflow: "auto", border: "1px solid #F1F2F4", borderRadius: 10 }}>
-          {shown.map((a) => {
-            const on = p.asset_ids.includes(a.id);
-            const v = valueOf(data, a, asOf);
-            return (
-              <label key={a.id} style={{ display: "flex", gap: 10, alignItems: "center", padding: "7px 10px", borderTop: "1px solid #F6F7F9", cursor: "pointer", background: on ? "#F5F8FF" : undefined, textTransform: "none", letterSpacing: 0, fontWeight: 400, color: "#111827" }}>
-                <input type="checkbox" checked={on} onChange={() => toggle(a.id)} />
-                <AssetIcon data={data} asset={a} size={24} />
-                <span style={{ flex: 1, fontSize: 13.5 }}>{a.name}</span>
-                <span className="mut" style={{ fontSize: 12.5 }}>{v.amount != null ? money(v.amount, a.currency) : ""}</span>
-              </label>
-            );
-          })}
-          {!shown.length && <div className="mut" style={{ padding: 12, fontSize: 13 }}>No assets match.</div>}
+        <label>Covers</label>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+          {p.asset_ids.map((id) => <AssetTag key={id} id={id} onRemove={() => set("asset_ids", p.asset_ids.filter((x) => x !== id))} />)}
+          {!picking && <button type="button" className="pill" onClick={() => setPicking(true)}><Icon name="plus" size={14} /> {p.asset_ids.length ? "Add or remove assets" : "Choose assets"}</button>}
+          {picking && p.asset_ids.length > 0 && <button type="button" className="pill" onClick={() => setPicking(false)}>Done choosing</button>}
         </div>
+        <div className="mut" style={{ fontSize: 12.5 }}>{coversSummary}</div>
+        {picking && (
+          <AssetPicker multiple excludeLiabilities showCover excludePolicyId={p.id} autoFocus={exists || !!p.asset_ids.length}
+            value={p.asset_ids} onChange={(ids) => set("asset_ids", ids)} startCategory={startCategory(data, { policyKind: p.kind })} onDone={() => setPicking(false)} />
+        )}
       </div>
 
       {exists ? <Files policyId={p.id} kinds={["Policy", "Official receipt", "Renewal notice", "Other"]} title="Policy documents" /> : <div className="mut" style={{ fontSize: 12.5 }}>Save the policy, then open it again to attach the policy PDF and receipts.</div>}

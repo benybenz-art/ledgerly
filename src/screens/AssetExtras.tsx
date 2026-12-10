@@ -44,7 +44,11 @@ export function InsuranceCard({ a }: { a: Asset }) {
   const pctCovered = v.amount ? total / v.amount : null;
   return (
     <div className="card">
-      <div style={{ display: "flex", alignItems: "center" }}><h3 style={{ flex: 1 }}>Insurance</h3><button className="btn ghost" onClick={() => setAdding(true)}><Icon name="plus" size={14} /> Add policy</button></div>
+      <div style={{ display: "flex", alignItems: "center" }}><h3 style={{ flex: 1 }}>Insurance</h3><button className="btn ghost" onClick={() => setAdding(true)}><Icon name="plus" size={14} /> {active.length ? "Add another policy" : "Add policy"}</button></div>
+      {active.length > 0 && (() => {
+        const companies = new Set(active.map((p) => p.insurer.trim().toLowerCase())).size;
+        return <div className="mut" style={{ fontSize: 13, marginTop: 4 }}>Insured by {companies} {companies === 1 ? "company" : "companies"}{active.length > companies ? ` (${active.length} policies)` : ""}{total > 0 ? `, total cover ${money(total, a.currency)}` : ""}</div>;
+      })()}
       {!active.length ? (
         <div className="mut" style={{ fontSize: 13, padding: "8px 0" }}>No policies linked. A property can have several (for example fire and earthquake from different insurers).</div>
       ) : (

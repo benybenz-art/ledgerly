@@ -7,6 +7,8 @@ import { saveBatch, reminderSave, saveSetting } from "../lib/repo";
 import { backend, friendlyError } from "../lib/db";
 import { CURRENCIES } from "../lib/currencies";
 import type { Reminder, Repeat } from "../lib/types";
+import { AssetPicker, AssetTag } from "../components/AssetPicker";
+import { startCategory } from "../lib/picker";
 import {
   allUpcoming, REMINDER_KINDS, REPEAT_LABEL, kindIcon, kindLabel, markDoneStmts, snoozeStmt, addMonths, nextDue,
   paymentsForMonth, paymentsEmail, mailtoLink, monthName, blankReminder, type Upcoming,
@@ -126,6 +128,7 @@ export function ReminderForm({ r: init, onClose }: { r: Reminder; onClose: () =>
   const [r, setR] = useState<Reminder>(init);
   const [amount, setAmount] = useState(toTyping(init.amount));
   const [err, setErr] = useState("");
+  const [picking, setPicking] = useState(false);
   const exists = data.reminders.some((x) => x.id === r.id);
   const asset = r.asset_id ? data.assets.find((a) => a.id === r.asset_id) : null;
   const currency = r.currency || asset?.currency || data.settings.base_currency;
@@ -160,11 +163,17 @@ export function ReminderForm({ r: init, onClose }: { r: Reminder; onClose: () =>
             {CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.code} · {c.name}</option>)}
           </select>
         </div>
-        <div className="field"><label>For which asset (optional)</label>
-          <select className="input" value={r.asset_id ?? ""} onChange={(e) => setR({ ...r, asset_id: e.target.value || null })}>
-            <option value="">None</option>
-            {data.assets.filter((a) => a.status !== "closed" || a.id === r.asset_id).map((a) => <option key={a.id} value={a.id}>{a.code ? a.code + " · " : ""}{a.name}</option>)}
-          </select>
+        <div className="field" style={{ gridColumn: "1 / -1" }}><label>For which asset (optional)</label>
+          {!picking ? (
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              {r.asset_id && <AssetTag id={r.asset_id} onRemove={() => setR({ ...r, asset_id: null })} />}
+              <button type="button" className="pill" onClick={() => setPicking(true)}><Icon name="search" size={14} /> {r.asset_id ? "Change" : "Choose an asset"}</button>
+            </div>
+          ) : (
+            <AssetPicker value={r.asset_id ? [r.asset_id] : []} startCategory={startCategory(data, { reminderKind: r.kind })}
+              onChange={(ids) => setR({ ...r, asset_id: ids[0] ?? null, currency: r.currency ?? data.assets.find((a) => a.id === ids[0])?.currency ?? null })}
+              onDone={() => setPicking(false)} />
+          )}
         </div>
         <div className="field"><label>Remind me</label>
           <select className="input" value={r.lead_days} onChange={(e) => setR({ ...r, lead_days: Number(e.target.value) })}>
