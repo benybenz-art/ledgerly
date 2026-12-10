@@ -1,14 +1,21 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import type { Asset, Data } from "../lib/types";
 import { Icon } from "./Icon";
 import { symbolOf } from "../lib/currencies";
 
+// Only the top-most dialog closes on Esc (a confirmation over a form closes alone).
+const modalStack: symbol[] = [];
 export function Modal({ title, onClose, children, wide, icon }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; icon?: ReactNode }) {
+  const me = useRef(Symbol(title)).current;
   useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    modalStack.push(me);
+    return () => { const i = modalStack.indexOf(me); if (i >= 0) modalStack.splice(i, 1); };
+  }, [me]);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && modalStack[modalStack.length - 1] === me && onClose();
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
-  }, [onClose]);
+  }, [onClose, me]);
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={"modal" + (wide ? " wide" : "")} role="dialog" aria-label={title}>

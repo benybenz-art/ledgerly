@@ -1,16 +1,17 @@
 import { useEffect, useState } from "react";
 import { useApp } from "../lib/store";
-import { Icon, ICON_NAMES } from "../components/Icon";
+import { Icon } from "../components/Icon";
 import { Modal, MoneyInput, parseMoney, formatTyping } from "../components/ui";
 import { backend, friendlyError } from "../lib/db";
 import { saveSetting, saveBatch, rateUpsert, ownerUpsert } from "../lib/repo";
 import { CURRENCIES } from "../lib/currencies";
 import { fmtDate, fileSize, today, uid } from "../lib/format";
-import { slug } from "../lib/schema";
 import { exportWorkbook } from "../lib/excel";
 import { saveBytes } from "../lib/files";
 import ImportDialog from "./ImportDialog";
-import type { Category, Owner } from "../lib/types";
+import { Categories } from "./SettingsCategories";
+import { Confirm } from "../components/Menu";
+import type { Owner } from "../lib/types";
 
 const TABS = [
   ["categories", "Categories & types", "grid"],
@@ -49,122 +50,13 @@ export default function Settings({ initialTab }: { initialTab?: string }) {
   );
 }
 
-function Categories() {
-  const { data, reload, toast } = useApp();
-  const [editCat, setEditCat] = useState<Category | "new" | null>(null);
-  const [newType, setNewType] = useState<Record<string, string>>({});
-  const [newField, setNewField] = useState<Record<string, { label: string; kind: string }>>({});
-  const run = async (stmts: { sql: string; params?: any[] }[], msg: string) => {
-    try { await saveBatch(stmts); await reload(); toast(msg); } catch (e) { toast(friendlyError(e), "error"); }
-  };
-  return (
-    <>
-      <div style={{ display: "flex", alignItems: "center" }}>
-        <div className="mut" style={{ flex: 1 }}>Add a category for any new kind of asset (vehicles, jewelry, receivables…). Each category can have its own types, extra fields and suggested documents.</div>
-        <button className="btn" onClick={() => setEditCat("new")}><Icon name="plus" size={16} color="#fff" /> New category</button>
-      </div>
-      {data.categories.map((c) => {
-        const used = data.assets.filter((a) => a.category_id === c.id).length;
-        return (
-          <div className="card" key={c.id}>
-            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-              <div className="ico" style={{ background: c.color + "14", color: c.color }}><Icon name={c.icon} /></div>
-              <div style={{ flex: 1 }}><h3>{c.name} {c.is_liability ? <span className="chip dn" style={{ fontSize: 11 }}>Liability</span> : null}</h3><div className="mut" style={{ fontSize: 12.5 }}>{used} assets · fields: {c.institution_label}, {c.account_label}{data.fields.filter((f) => f.category_id === c.id).map((f) => ", " + f.label).join("")}</div></div>
-              <button className="pill" onClick={() => setEditCat(c)}><Icon name="edit" size={14} /> Edit</button>
-            </div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20, marginTop: 14 }}>
-              <div>
-                <div className="lbl" style={{ marginBottom: 8 }}>Types</div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                  {data.types.filter((t) => t.category_id === c.id).map((t) => {
-                    const n = data.assets.filter((a) => a.type_id === t.id).length;
-                    return (
-                      <span key={t.id} className="chip g" style={{ fontWeight: 500 }}>
-                        <Icon name={t.icon} size={13} />{t.name}{n ? <span className="mut"> · {n}</span> : (
-                          <button title="Remove type" onClick={() => run([{ sql: "DELETE FROM asset_types WHERE id=?", params: [t.id] }], "Type removed")}><Icon name="x" size={12} /></button>
-                        )}
-                      </span>
-                    );
-                  })}
-                </div>
-                <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
-                  <input className="input sm" placeholder="Add a type" value={newType[c.id] ?? ""} onChange={(e) => setNewType({ ...newType, [c.id]: e.target.value })} />
-                  <button className="pill" disabled={!newType[c.id]?.trim()} onClick={() => { const n = newType[c.id].trim(); setNewType({ ...newType, [c.id]: "" }); run([{ sql: "INSERT INTO asset_types (id, category_id, name, icon, sort) VALUES (?,?,?,?,?)", params: ["t-" + slug(n) + "-" + uid().slice(0, 4), c.id, n, c.icon, 60] }], "Type added"); }}>Add</button>
-                </div>
-              </div>
-              <div>
-                <div className="lbl" style={{ marginBottom: 8 }}>Extra fields</div>
-                {data.fields.filter((f) => f.category_id === c.id).map((f) => (
-                  <div key={f.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, padding: "4px 0" }}>
-                    <span style={{ flex: 1 }}>{f.label} <span className="mut">· {f.kind}</span></span>
-                    <button className="mut" title="Remove field (its values are deleted)" onClick={() => run([{ sql: "DELETE FROM field_defs WHERE id=?", params: [f.id] }], "Field removed")}><Icon name="x" size={13} /></button>
-                  </div>
-                ))}
-                <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
-                  <input className="input sm" placeholder="e.g. Plate number, Maturity date" value={newField[c.id]?.label ?? ""} onChange={(e) => setNewField({ ...newField, [c.id]: { kind: newField[c.id]?.kind ?? "text", label: e.target.value } })} />
-                  <select className="input sm" style={{ width: 100 }} value={newField[c.id]?.kind ?? "text"} onChange={(e) => setNewField({ ...newField, [c.id]: { label: newField[c.id]?.label ?? "", kind: e.target.value } })}>
-                    <option value="text">Text</option><option value="number">Number</option><option value="date">Date</option>
-                  </select>
-                  <button className="pill" disabled={!newField[c.id]?.label?.trim()} onClick={() => { const f = newField[c.id]; setNewField({ ...newField, [c.id]: { label: "", kind: "text" } }); run([{ sql: "INSERT INTO field_defs (id, category_id, label, kind, sort) VALUES (?,?,?,?,?)", params: ["f-" + slug(f.label) + "-" + uid().slice(0, 4), c.id, f.label.trim(), f.kind, 60] }], "Field added"); }}>Add</button>
-                </div>
-              </div>
-            </div>
-          </div>
-        );
-      })}
-      {editCat && <CategoryEditor cat={editCat === "new" ? null : editCat} onClose={() => setEditCat(null)} />}
-    </>
-  );
-}
-
-function CategoryEditor({ cat, onClose }: { cat: Category | null; onClose: () => void }) {
-  const { data, reload, toast } = useApp();
-  const [c, setC] = useState<Category>(cat ?? { id: "", name: "", icon: "gem", color: "#7C3AED", sort: 5, is_liability: 0, institution_label: "Institution", account_label: "Reference number", doc_kinds: ["Receipt", "Photo", "Other"] });
-  const [docs, setDocs] = useState(c.doc_kinds.join(", "));
-  const [sure, setSure] = useState(false);
-  const used = cat ? data.assets.filter((a) => a.category_id === cat.id).length : 0;
-  const save = async () => {
-    if (!c.name.trim()) return;
-    const kinds = docs.split(",").map((s) => s.trim()).filter(Boolean);
-    const id = cat?.id ?? "c-" + slug(c.name) + "-" + uid().slice(0, 4);
-    await saveBatch([{
-      sql: `INSERT INTO categories (id,name,icon,color,sort,is_liability,institution_label,account_label,doc_kinds) VALUES (?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(id) DO UPDATE SET name=excluded.name, icon=excluded.icon, color=excluded.color, is_liability=excluded.is_liability,
-            institution_label=excluded.institution_label, account_label=excluded.account_label, doc_kinds=excluded.doc_kinds`,
-      params: [id, c.name.trim(), c.icon, c.color, c.sort, c.is_liability, c.institution_label, c.account_label, JSON.stringify(kinds)],
-    }]);
-    await reload();
-    toast(cat ? "Category saved" : "Category added");
-    onClose();
-  };
-  const COLORS = ["#2563EB", "#4338CA", "#059669", "#7C3AED", "#DB2777", "#EA580C", "#CA8A04", "#0891B2", "#DC2626", "#475569"];
-  return (
-    <Modal title={cat ? "Edit category" : "New category"} onClose={onClose}>
-      <div className="form-grid">
-        <div className="field" style={{ gridColumn: "1 / -1" }}><label>Name</label><input className="input" autoFocus value={c.name} onChange={(e) => setC({ ...c, name: e.target.value })} placeholder="e.g. Vehicles" /></div>
-        <div className="field" style={{ gridColumn: "1 / -1" }}><label>Icon</label><div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>{ICON_NAMES.map((i) => <button key={i} className="iconbtn" style={c.icon === i ? { borderColor: c.color, color: c.color, background: c.color + "14" } : {}} onClick={() => setC({ ...c, icon: i })}><Icon name={i} /></button>)}</div></div>
-        <div className="field" style={{ gridColumn: "1 / -1" }}><label>Colour</label><div style={{ display: "flex", gap: 8 }}>{COLORS.map((k) => <button key={k} onClick={() => setC({ ...c, color: k })} style={{ width: 28, height: 28, borderRadius: 8, background: k, outline: c.color === k ? "3px solid #111827" : "none", outlineOffset: 2 }} />)}</div></div>
-        <div className="field"><label>Label for "institution"</label><input className="input" value={c.institution_label} onChange={(e) => setC({ ...c, institution_label: e.target.value })} /></div>
-        <div className="field"><label>Label for "account number"</label><input className="input" value={c.account_label} onChange={(e) => setC({ ...c, account_label: e.target.value })} /></div>
-        <div className="field" style={{ gridColumn: "1 / -1" }}><label>Suggested documents (comma separated)</label><input className="input" value={docs} onChange={(e) => setDocs(e.target.value)} /></div>
-        <label style={{ gridColumn: "1 / -1", display: "flex", gap: 8, alignItems: "center", fontSize: 13.5 }}><input type="checkbox" checked={!!c.is_liability} onChange={(e) => setC({ ...c, is_liability: e.target.checked ? 1 : 0 })} /> This is money I owe (subtract from net worth)</label>
-      </div>
-      <div className="modal-foot">
-        {cat && !used && (!sure ? <button className="btn ghost" style={{ color: "#DC2626", marginRight: "auto" }} onClick={() => setSure(true)}>Delete category</button>
-          : <button className="btn danger" style={{ marginRight: "auto" }} onClick={async () => { await saveBatch([{ sql: "DELETE FROM categories WHERE id=?", params: [cat.id] }]); await reload(); onClose(); }}>Yes, delete</button>)}
-        <button className="pill" onClick={onClose}>Cancel</button>
-        <button className="btn" onClick={save} disabled={!c.name.trim()}>Save</button>
-      </div>
-    </Modal>
-  );
-}
-
 function Currencies() {
   const { data, reload, toast } = useApp();
   const base = data.settings.base_currency;
   const used = [...new Set(data.assets.map((a) => a.currency).filter((c) => c !== base))];
   const [fallback, setFallback] = useState<Record<string, string>>(Object.fromEntries(Object.entries(data.settings.fallback_rates).map(([k, v]) => [k, formatTyping(String(v))])));
   const [add, setAdd] = useState({ date: today(), currency: used[0] ?? "USD", rate: "" });
+  const [delRate, setDelRate] = useState<{ date: string; currency: string; rate: number } | null>(null);
   const allRates = Object.values(data.rates).flat().sort((a, b) => b.date.localeCompare(a.date) || a.currency.localeCompare(b.currency));
   return (
     <>
@@ -212,11 +104,17 @@ function Currencies() {
             <thead><tr><th>Date</th><th>Currency</th><th className="num">1 unit in {base}</th><th /></tr></thead>
             <tbody>{allRates.map((r) => (
               <tr key={r.date + r.currency}><td>{fmtDate(r.date)}</td><td>{r.currency}</td><td className="num">{r.rate}</td>
-                <td className="num"><button className="mut" title="Delete" onClick={async () => { await saveBatch([{ sql: "DELETE FROM rates WHERE date=? AND currency=?", params: [r.date, r.currency] }]); await reload(); }}><Icon name="trash" size={14} /></button></td></tr>
+                <td className="num"><button className="mut" title="Delete" onClick={() => setDelRate(r)}><Icon name="trash" size={14} /></button></td></tr>
             ))}</tbody>
           </table>
         </div>
       </div>
+      {delRate && (
+        <Confirm title={`Delete the ${delRate.currency} rate for ${fmtDate(delRate.date)}?`} onKeep={() => setDelRate(null)}
+          onDelete={async () => { await saveBatch([{ sql: "DELETE FROM rates WHERE date=? AND currency=?", params: [delRate.date, delRate.currency] }]); await reload(); setDelRate(null); toast("Rate deleted"); }}>
+          1 {delRate.currency} = {delRate.rate} {base} on {fmtDate(delRate.date)}. Values in {delRate.currency} on that date will use the rate before it, or the fallback rate.
+        </Confirm>
+      )}
     </>
   );
 }
@@ -385,6 +283,7 @@ function Prefs() {
 function Owners() {
   const { data, reload, toast } = useApp();
   const [edit, setEdit] = useState<Owner | null>(null);
+  const [delOwner, setDelOwner] = useState<Owner | null>(null);
   const count = (id: string) => data.assets.filter((a) => (a.owner_id || "me") === id).length;
   const KIND: Record<string, string> = { personal: "Personal", joint: "Joint", company: "Corporation", other: "Other" };
   return (
@@ -413,15 +312,23 @@ function Owners() {
           <label style={{ display: "flex", gap: 8, alignItems: "center" }}><input type="checkbox" checked={!!edit.in_net_worth} onChange={(e) => setEdit({ ...edit, in_net_worth: e.target.checked ? 1 : 0 })} /> Count this owner's assets in my net worth</label>
           <div className="modal-foot">
             {edit.id !== "me" && data.owners.some((o) => o.id === edit.id) && (
-              <button className="btn ghost" style={{ color: "#DC2626", marginRight: "auto" }} onClick={async () => {
-                await saveBatch([{ sql: "UPDATE assets SET owner_id=NULL WHERE owner_id=?", params: [edit.id] }, { sql: "DELETE FROM owners WHERE id=?", params: [edit.id] }]);
-                await reload(); setEdit(null); toast("Owner removed. Its assets are now Personal.");
-              }}>Remove</button>
+              <button className="btn ghost" style={{ color: "#DC2626", marginRight: "auto" }} onClick={() => setDelOwner(edit)}>Delete owner</button>
             )}
             <button className="pill" onClick={() => setEdit(null)}>Cancel</button>
             <button className="btn" disabled={!edit.name.trim()} onClick={async () => { await saveBatch([ownerUpsert({ ...edit, name: edit.name.trim() })]); await reload(); setEdit(null); toast("Saved"); }}>Save</button>
           </div>
         </Modal>
+      )}
+      {delOwner && (
+        <Confirm title={`Delete the owner “${delOwner.name}”?`} onKeep={() => setDelOwner(null)} onDelete={async () => {
+          const n = count(delOwner.id);
+          await saveBatch([{ sql: "UPDATE assets SET owner_id=NULL WHERE owner_id=?", params: [delOwner.id] }, { sql: "DELETE FROM owners WHERE id=?", params: [delOwner.id] }]);
+          await reload(); setDelOwner(null); setEdit(null); toast(n ? `Owner deleted. ${n} asset${n === 1 ? "" : "s"} moved to Personal.` : "Owner deleted.");
+        }}>
+          {count(delOwner.id)
+            ? <><b>{count(delOwner.id)} asset{count(delOwner.id) === 1 ? "" : "s"}</b> will move to Personal{data.owners.find((o) => o.id === "me")?.in_net_worth ? " and count in your net worth" : ""}. Their ownership % stays the same.</>
+            : <>No assets belong to “{delOwner.name}”.</>}
+        </Confirm>
       )}
     </div>
   );

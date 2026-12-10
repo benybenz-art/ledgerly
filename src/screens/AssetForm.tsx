@@ -17,7 +17,7 @@ export default function AssetForm({ asset, onClose, onSaved }: { asset?: Asset; 
   const { data, reload, toast, asOf } = useApp();
   const [a, setA] = useState<Asset>(
     asset ?? {
-      id: uid(), code: null, name: "", category_id: data.categories[0]?.id ?? "financial", type_id: null, institution: "", account_no: "",
+      id: uid(), code: null, name: "", category_id: data.categories.find((c) => !c.hidden)?.id ?? "financial", type_id: null, institution: "", account_no: "",
       currency: data.settings.base_currency, acquired_on: null, acquisition_cost: null, status: "active", closed_on: null, notes: "",
     },
   );
@@ -55,8 +55,8 @@ export default function AssetForm({ asset, onClose, onSaved }: { asset?: Asset; 
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const cat = data.categories.find((c) => c.id === a.category_id);
-  const types = data.types.filter((t) => t.category_id === a.category_id);
-  const fields = data.fields.filter((f) => f.category_id === a.category_id);
+  const types = data.types.filter((t) => t.category_id === a.category_id && (!t.hidden || t.id === a.type_id));
+  const fields = data.fields.filter((f) => f.category_id === a.category_id && !f.hidden);
   const set = (k: keyof Asset, v: any) => setA((x) => ({ ...x, [k]: v === "" ? null : v }));
   const currencies = useMemo(() => {
     const used = new Set([...CURRENCIES.map((c) => c.code), ...data.assets.map((x) => x.currency)]);
@@ -118,7 +118,7 @@ export default function AssetForm({ asset, onClose, onSaved }: { asset?: Asset; 
     <Modal title={asset ? "Edit details" : "Add an asset"} onClose={onClose} wide>
       {!asset && (
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          {data.categories.map((c) => (
+          {data.categories.filter((c) => !c.hidden).map((c) => (
             <button key={c.id} className={"filter" + (a.category_id === c.id ? " on" : "")} onClick={() => { set("category_id", c.id); set("type_id", null); setNewType(null); }}>
               <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}><Icon name={c.icon} size={14} />{c.name}</span>
             </button>
@@ -132,7 +132,7 @@ export default function AssetForm({ asset, onClose, onSaved }: { asset?: Asset; 
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
             <input className="input" style={{ maxWidth: 200, fontFamily: "var(--mono, monospace)" }} value={shownCode} aria-invalid={!!dup}
               onChange={(e) => { setCodeTouched(true); setCodeText(e.target.value); }} placeholder="e.g. BANK-08-01" />
-            {codeSuggestions.filter((s) => s.code !== shownCode).map((s) => (
+            {(!asset || !shownCode.trim()) && codeSuggestions.filter((s) => s.code !== shownCode).map((s) => (
               <button key={s.code} type="button" className="pill" title={s.label} onClick={() => { setCodeTouched(true); setCodeText(s.code); }}>
                 {s.label}: <b>{s.code}</b>
               </button>
@@ -175,7 +175,7 @@ export default function AssetForm({ asset, onClose, onSaved }: { asset?: Asset; 
         </div>
         <div className="field"><label>Your share</label>
           {coActive.length ? (
-            <div className="input" style={{ background: "var(--soft, #F4F4F5)" }}>{coError ? "—" : shareLabel(coYours)}</div>
+            <div className="input" style={{ background: "#F4F4F5", display: "flex", alignItems: "center" }}>{coError ? "—" : shareLabel(coYours)}</div>
           ) : (
             <input className="input" inputMode="decimal" placeholder="100%" value={shareText} onChange={(e) => setShareText(e.target.value)} />
           )}

@@ -31,7 +31,7 @@ export default function AssetDetail({ id }: { id: string }) {
   const gain = v.amount != null && a.acquisition_cost ? v.amount - a.acquisition_cost : null;
   const years = a.acquired_on ? (Date.parse(asOf) - Date.parse(a.acquired_on)) / (365.25 * 86400000) : null;
   const points = [...(a.acquired_on && a.acquisition_cost != null && (!vals.length || a.acquired_on < vals[0].date) ? [{ date: a.acquired_on, value: a.acquisition_cost }] : []), ...vals.map((x) => ({ date: x.date, value: x.amount }))];
-  const fields = data.fields.filter((f) => f.category_id === a.category_id);
+  const fields = data.fields.filter((f) => f.category_id === a.category_id && !f.hidden);
   const fv = data.fieldValues[a.id] ?? {};
 
   return (

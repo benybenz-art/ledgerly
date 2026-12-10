@@ -123,3 +123,14 @@ textarea.input { height: auto; padding: 10px 12px; resize: vertical; }
 .tag { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 5px; border-radius: 999px; background: #f3f4f6; font-size: 13px; font-weight: 500; max-width: 100%; }
 .tag button { display: inline-flex; padding: 2px; border-radius: 50%; color: #6b7280; }
 .tag button:hover { background: #e5e7eb; color: #111827; }
+.iconbtn.sm { width: 30px; height: 30px; border-color: transparent; background: transparent; }
+.iconbtn.sm:hover { background: #f3f4f6; }
+.menu { position: absolute; right: 0; top: 34px; z-index: 30; min-width: 190px; background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; box-shadow: 0 12px 30px rgba(17,24,39,.12); padding: 6px; display: flex; flex-direction: column; }
+.menu button { text-align: left; padding: 8px 10px; border-radius: 8px; font-size: 13.5px; color: #111827; }
+.menu button:hover:not(:disabled) { background: #f3f4f6; }
+.menu button.danger { color: #dc2626; }
+.menu button:disabled { color: #9ca3af; cursor: default; }
+.setrow { display: flex; align-items: center; gap: 12px; padding: 11px 16px; border-top: 1px solid #f1f2f4; }
+.setrow:first-child { border-top: none; }
+.setrow.click { cursor: pointer; }
+.setrow.click:hover { background: #fafafa; }

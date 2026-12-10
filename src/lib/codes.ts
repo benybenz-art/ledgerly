@@ -75,15 +75,15 @@ export function suggestCodes(codes: string[], allCodes: string[], base?: string 
   const b = base && parseCode(base) ? base : sorted[sorted.length - 1];
   if (!b) return out;
   const p = parseCode(b)!;
-  add(nextInGroup(allCodes, p.head, p.tail, p.width), `Next after ${groupName(b)}`);
+  add(nextInGroup(allCodes, p.head, p.tail, p.width), `Next ${groupName(b)}`);
   add(nextGroup(allCodes, b), "Start a new group");
   return out;
 }
 
-/** "BANK-07-03" -> "BANK-07-…", "MAK-01" -> "MAK-…" (for labels). */
+/** "BANK-07-03" -> "BANK-07-##", "MAK-01" -> "MAK-##" (for labels). */
 export function groupName(code: string): string {
   const p = parseCode(code);
-  return p ? p.head + "…" + p.tail : code;
+  return p ? p.head + "#".repeat(p.width) + p.tail : code;
 }
 
 /** If the user typed just a prefix such as "CEB" or "CEB-", the next free code for it. */

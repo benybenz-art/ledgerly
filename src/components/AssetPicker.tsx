@@ -49,7 +49,13 @@ export function AssetPicker({
   const sections = useMemo(() => {
     let base = pool.filter(inTab);
     if (selectedOnly) base = base.filter((a) => value.includes(a.id));
-    if (q.trim()) return [{ title: null as string | null, items: searchAssets(data, base, q) }];
+    if (q.trim()) {
+      const hits = searchAssets(data, base, q);
+      if (hits.length || tab.kind === "all") return [{ title: null as string | null, items: hits }];
+      // Nothing in this tab: look everywhere rather than show an empty list.
+      const anywhere = searchAssets(data, pool.filter((a) => !selectedOnly || value.includes(a.id)), q);
+      return [{ title: anywhere.length ? "Not in this tab · matches in all assets" : null, items: anywhere }];
+    }
     const out: { title: string | null; items: Asset[] }[] = [];
     if (tab.kind === "all" && !selectedOnly) {
       const rec = recentIds().map((id) => base.find((a) => a.id === id)).filter((a): a is Asset => !!a).slice(0, 5);
