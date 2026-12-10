@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useApp } from "../lib/store";
 import { valueOf, isLiability, ownerOf, shareOf, shareLabel, type AssetValue } from "../lib/valuation";
 import { money, fmtDate, maskAccount } from "../lib/format";
@@ -46,6 +46,12 @@ export default function Assets() {
   const anyShared = filtered.some((v) => shareOf(v.asset) < 1);
   const yours = (list: AssetValue[]) => list.reduce((s, v) => s + (v.base ?? 0) * shareOf(v.asset) * (isLiability(data, v.asset) ? -1 : 1), 0);
   const nClosed = data.assets.filter((a) => a.status === "closed").length;
+  // Tabs: every visible category, plus any hidden one that still holds assets.
+  const tabCats = data.categories.filter((c) => !c.hidden || data.assets.some((a) => a.category_id === c.id));
+  const catNow = cat ? data.categories.find((c) => c.id === cat) ?? null : null;
+  const countIn = (id: string | null, all = false) => data.assets.filter((a) => (!id || a.category_id === id) && (all || showClosed || a.status !== "closed")).length;
+  const nActive = (owner ? 1 : 0) + (cur ? 1 : 0) + (showClosed ? 1 : 0);
+  const hasFilterMenu = multiOwner || currencies.length > 1 || nClosed > 0;
 
   const doExport = async () => {
     const bytes = await exportWorkbook(data, asOf);
@@ -62,34 +68,55 @@ export default function Assets() {
       <div className="top">
         <div><h1>Assets</h1><div className="sub">{filtered.length} shown · {inCur ? <>{money(nativeTotal, inCur)} (≈ {money(total, base)})</> : money(total, base)} as of {fmtDate(asOf)}</div></div>
         <div className="sp" />
-        <label className="pill" style={{ width: 280 }}>
+        <button className="pill" onClick={doExport}><Icon name="download" size={15} /> Export</button>
+        <button className="btn" onClick={() => setAdding(true)}><Icon name="plus" size={16} color="#fff" /> {catNow ? "Add to " + catNow.name : "Add asset"}</button>
+      </div>
+
+      {/* Every category gets a tab, even before it has any assets. Scrolls sideways when there are many. */}
+      <div className="cattabs" role="tablist" aria-label="Categories">
+        <button role="tab" aria-selected={!cat} className={"cattab" + (!cat ? " on" : "")} onClick={() => setCat(null)}>All <span className="n">{countIn(null)}</span></button>
+        {tabCats.map((c) => {
+          const n = countIn(c.id);
+          return (
+            <button key={c.id} role="tab" aria-selected={cat === c.id} className={"cattab" + (cat === c.id ? " on" : "") + (n ? "" : " zero")} onClick={() => setCat(c.id)}>
+              <Icon name={c.icon} size={14} color={cat === c.id ? undefined : c.color} />{c.name} <span className="n">{n}</span>
+            </button>
+          );
+        })}
+        <button className="cattab add" title="Add or change categories" onClick={() => go({ name: "settings", tab: "categories" })}><Icon name="plus" size={14} /> Category</button>
+      </div>
+
+      <div className="toolbar">
+        <label className="pill search">
           <Icon name="search" size={16} color="#9CA3AF" />
-          <input value={q} data-nav-start onChange={(e) => setQ(e.target.value)} placeholder="Search name, bank, account no…" style={{ border: "none", outline: "none", flex: 1, background: "transparent" }} />
-          {q && <button onClick={() => setQ("")}><Icon name="x" size={14} /></button>}
+          <input value={q} data-nav-start onChange={(e) => setQ(e.target.value)} placeholder={catNow ? "Search " + catNow.name + "…" : "Search name, bank, account no…"} />
+          {q && <button onClick={() => setQ("")} aria-label="Clear search"><Icon name="x" size={14} /></button>}
         </label>
+        {hasFilterMenu && <FilterMenu active={nActive}>
+          {multiOwner && <label className="fm-row"><span>Owner</span>
+            <select value={owner ?? ""} onChange={(e) => setOwner(e.target.value || null)}>
+              <option value="">Everyone</option>
+              {data.owners.filter((o) => data.assets.some((a) => (a.owner_id || "me") === o.id)).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+            </select></label>}
+          {currencies.length > 1 && <label className="fm-row"><span>Currency</span>
+            <select value={cur ?? ""} onChange={(e) => setCur(e.target.value || null)}>
+              <option value="">All currencies</option>
+              {currencies.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select></label>}
+          {nClosed > 0 && <label className="fm-check"><input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} /> Show sold/closed ({nClosed})</label>}
+          {nActive > 0 && <button className="btn ghost" style={{ alignSelf: "flex-start" }} onClick={() => { setOwner(null); setCur(null); setShowClosed(false); }}>Clear filters</button>}
+        </FilterMenu>}
+        {owner && <button className="filter sm on" onClick={() => setOwner(null)} title="Remove filter">{data.owners.find((o) => o.id === owner)?.name} <Icon name="x" size={12} color="#fff" /></button>}
+        {cur && <button className="filter sm on" onClick={() => setCur(null)} title="Remove filter">{cur} <Icon name="x" size={12} color="#fff" /></button>}
+        {showClosed && <button className="filter sm on" onClick={() => setShowClosed(false)} title="Remove filter">Incl. sold/closed <Icon name="x" size={12} color="#fff" /></button>}
+        <div className="sp" />
+        <select className="pill" value={sort} onChange={(e) => setSort(e.target.value as any)} style={{ padding: "7px 10px" }} aria-label="Sort">
+          <option value="value">Sort: Value</option><option value="name">Sort: Name</option><option value="updated">Sort: Last updated</option>
+        </select>
         <div className="seg">
           <button className={view === "cards" ? "on" : ""} onClick={() => changeView("cards")}><Icon name="grid" size={14} /> Cards</button>
           <button className={view === "list" ? "on" : ""} onClick={() => changeView("list")}><Icon name="list" size={14} /> List</button>
         </div>
-        <button className="pill" onClick={doExport}><Icon name="download" size={15} /> Export</button>
-        <button className="btn" onClick={() => setAdding(true)}><Icon name="plus" size={16} color="#fff" /> Add asset</button>
-      </div>
-
-      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-        <button className={"filter" + (!cat ? " on" : "")} onClick={() => setCat(null)}>All · {data.assets.filter((a) => showClosed || a.status !== "closed").length}</button>
-        {data.categories.filter((c) => data.assets.some((a) => a.category_id === c.id)).map((c) => (
-          <button key={c.id} className={"filter" + (cat === c.id ? " on" : "")} onClick={() => setCat(cat === c.id ? null : c.id)}>{c.name} · {data.assets.filter((a) => a.category_id === c.id && (showClosed || a.status !== "closed")).length}</button>
-        ))}
-        {multiOwner && data.owners.filter((o) => data.assets.some((a) => (a.owner_id || "me") === o.id)).map((o) => (
-          <button key={o.id} className={"filter" + (owner === o.id ? " on" : "")} onClick={() => setOwner(owner === o.id ? null : o.id)}><span style={{ display: "inline-flex", gap: 5, alignItems: "center" }}><Icon name="user" size={13} />{o.name}</span></button>
-        ))}
-        {currencies.length > 1 && currencies.map((c) => <button key={c} className={"filter" + (cur === c ? " on" : "")} onClick={() => setCur(cur === c ? null : c)}>{c}</button>)}
-        <button className="filter dashed" onClick={() => go({ name: "settings", tab: "categories" })}><Icon name="plus" size={13} /> New category</button>
-        <div className="sp" />
-        {nClosed > 0 && <label className="mut" style={{ fontSize: 12.5, display: "flex", gap: 6, alignItems: "center" }}><input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} /> Show sold/closed ({nClosed})</label>}
-        <select className="pill" value={sort} onChange={(e) => setSort(e.target.value as any)} style={{ padding: "7px 10px" }}>
-          <option value="value">Sort: Value</option><option value="name">Sort: Name</option><option value="updated">Sort: Last updated</option>
-        </select>
       </div>
 
       {!data.assets.length && (
@@ -100,7 +127,12 @@ export default function Assets() {
           </div>
         </Empty></div>
       )}
-      {data.assets.length > 0 && !filtered.length && <div className="card"><Empty icon="search" title="Nothing matches">Try fewer words, or clear the filters.</Empty></div>}
+      {data.assets.length > 0 && catNow && countIn(catNow.id, true) === 0 && (
+        <div className="card"><Empty icon={catNow.icon} title={"No " + catNow.name.toLowerCase() + " yet"}>
+          <button className="btn" onClick={() => setAdding(true)}><Icon name="plus" size={16} color="#fff" /> Add to {catNow.name}</button>
+        </Empty></div>
+      )}
+      {data.assets.length > 0 && !filtered.length && !(catNow && countIn(catNow.id, true) === 0) && <div className="card"><Empty icon="search" title="Nothing matches">Try fewer words, or clear the filters.</Empty></div>}
 
       {view === "cards" && groups.map(({ c, items }) => (
         <div key={c.id}>
@@ -169,8 +201,30 @@ export default function Assets() {
           </table>
         </div>
       )}
-      {adding && <AssetForm onClose={() => setAdding(false)} onSaved={(id) => go({ name: "asset", id })} />}
+      {adding && <AssetForm categoryId={catNow?.id} onClose={() => setAdding(false)} onSaved={(id) => go({ name: "asset", id })} />}
       {importing && <ImportDialog onClose={() => setImporting(false)} />}
     </>
+  );
+}
+
+/** "Filters" button with a small panel for the less-used filters (owner, currency, sold/closed). */
+function FilterMenu({ active, children }: { active: number; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setOpen(false); } };
+    document.addEventListener("mousedown", down);
+    window.addEventListener("keydown", key, true);
+    return () => { document.removeEventListener("mousedown", down); window.removeEventListener("keydown", key, true); };
+  }, [open]);
+  return (
+    <div ref={ref} style={{ position: "relative" }}>
+      <button className={"pill" + (active ? " active" : "")} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon name="filter" size={15} /> Filters{active ? <span className="badge">{active}</span> : null}
+      </button>
+      {open && <div className="fm" role="dialog" aria-label="Filters">{children}</div>}
+    </div>
   );
 }

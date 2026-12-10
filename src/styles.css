@@ -139,3 +139,23 @@ textarea.input { height: auto; padding: 10px 12px; resize: vertical; }
 .capture-pill .btn { padding: 6px 14px; }
 .tile.sel { outline: 2.5px solid #2563eb; outline-offset: 1px; }
 .tile .selbox { position: absolute; top: 8px; left: 8px; }
+
+/* Assets: category tabs + toolbar */
+.cattabs { display: flex; gap: 4px; overflow-x: auto; border-bottom: 1px solid #e5e7eb; scrollbar-width: thin; margin-top: 2px; }
+.cattab { display: inline-flex; align-items: center; gap: 7px; padding: 9px 12px 10px; font-size: 13.5px; font-weight: 600; color: #6b7280; white-space: nowrap; border-bottom: 2px solid transparent; margin-bottom: -1px; border-radius: 8px 8px 0 0; }
+.cattab:hover { color: #111827; background: #f9fafb; }
+.cattab.on { color: #111827; border-bottom-color: #2563eb; }
+.cattab .n { font-size: 11.5px; font-weight: 600; color: #6b7280; background: #f3f4f6; border-radius: 99px; padding: 1px 7px; }
+.cattab.on .n { background: #dbeafe; color: #1e40af; }
+.cattab.zero { color: #9ca3af; }
+.cattab.add { color: #6b7280; font-weight: 500; }
+.toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.toolbar .search { flex: 1 1 170px; max-width: 380px; }
+.toolbar .search input { border: none; outline: none; flex: 1; min-width: 0; background: transparent; }
+.pill.active { border-color: #2563eb; color: #1e40af; }
+.pill .badge { background: #2563eb; color: #fff; font-size: 11px; font-weight: 700; border-radius: 99px; padding: 1px 6px; }
+.fm { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; box-shadow: 0 12px 30px rgba(0,0,0,.12); padding: 14px; width: 260px; display: flex; flex-direction: column; gap: 12px; }
+.fm-row { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 600; color: #6b7280; }
+.fm-row select { padding: 8px 10px; border: 1px solid #e5e7eb; border-radius: 9px; font-size: 13.5px; color: #111827; background: #fff; }
+.fm-check { display: flex; gap: 8px; align-items: center; font-size: 13.5px; color: #374151; }
+.filter.sm.on { display: inline-flex; align-items: center; gap: 6px; }

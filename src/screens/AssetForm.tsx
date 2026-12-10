@@ -13,11 +13,11 @@ import { parseShare, shareLabel } from "../lib/valuation";
 
 const PREFIX: Record<string, string> = { financial: "A", property: "P", securities: "S", liabilities: "L" };
 
-export default function AssetForm({ asset, onClose, onSaved }: { asset?: Asset; onClose: () => void; onSaved?: (id: string) => void }) {
+export default function AssetForm({ asset, categoryId, onClose, onSaved }: { asset?: Asset; categoryId?: string; onClose: () => void; onSaved?: (id: string) => void }) {
   const { data, reload, toast, asOf } = useApp();
   const [a, setA] = useState<Asset>(
     asset ?? {
-      id: uid(), code: null, name: "", category_id: data.categories.find((c) => !c.hidden)?.id ?? "financial", type_id: null, institution: "", account_no: "",
+      id: uid(), code: null, name: "", category_id: (categoryId && data.categories.some((c) => c.id === categoryId && !c.hidden) ? categoryId : null) ?? data.categories.find((c) => !c.hidden)?.id ?? "financial", type_id: null, institution: "", account_no: "",
       currency: data.settings.base_currency, acquired_on: null, acquisition_cost: null, status: "active", closed_on: null, notes: "",
     },
   );
