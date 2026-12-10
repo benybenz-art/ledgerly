@@ -27,7 +27,7 @@ export interface ReminderLog { id: string; reminder_id: string; due_date: string
 export interface LoanPayment { id: string; asset_id: string; date: string; amount: number; interest: number | null; principal: number | null; note: string | null }
 export interface Valuation { id: string; asset_id: string; date: string; amount: number; note: string | null; batch_id: string | null }
 export interface Rate { date: string; currency: string; rate: number }
-export interface AttachmentMeta { id: string; asset_id: string | null; policy_id?: string | null; name: string; kind: string; mime: string | null; size: number; doc_date: string | null; added_at: string }
+export interface AttachmentMeta { id: string; asset_id: string | null; policy_id?: string | null; name: string; kind: string; mime: string | null; size: number; doc_date: string | null; added_at: string; has_thumb?: number; deleted_at?: string | null }
 export interface Settings {
   base_currency: string;
   fallback_rates: Record<string, number>;
@@ -39,6 +39,8 @@ export interface Settings {
   assistant_email?: string | null;
   assistant_name?: string | null;
   password_changed_at?: string | null;
+  /** When a backup last went to a folder or file outside Ledgerly's own data folder. */
+  last_offsite_backup?: string | null;
 }
 export interface Data {
   categories: Category[];
@@ -49,6 +51,7 @@ export interface Data {
   valuations: Record<string, Valuation[]>; // asset -> sorted by date asc
   rates: Record<string, Rate[]>; // currency -> sorted by date asc
   attachments: AttachmentMeta[];
+  trash: AttachmentMeta[]; // deleted files, kept 30 days
   owners: Owner[];
   policies: Policy[];
   reminders: Reminder[];

@@ -47,3 +47,12 @@ describe("co-owners in Excel", () => {
     expect(coOwnersText(list)).toBe("Ana Santos 33.3333%; Ben 33.3333%");
   });
 });
+
+import { fitWithin } from "../src/lib/images";
+describe("photo shrinking", () => {
+  it("fits the long side to 2,500 px and never enlarges", () => {
+    expect(fitWithin(4032, 3024, 2500)).toEqual({ w: 2500, h: 1875, scale: 2500 / 4032 });
+    expect(fitWithin(3024, 4032, 2500).h).toBe(2500);
+    expect(fitWithin(1200, 800, 2500)).toEqual({ w: 1200, h: 800, scale: 1 });
+  });
+});

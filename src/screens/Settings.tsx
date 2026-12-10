@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useApp } from "../lib/store";
 import { Icon } from "../components/Icon";
 import { Modal, MoneyInput, parseMoney, formatTyping } from "../components/ui";
-import { backend, friendlyError } from "../lib/db";
+import { backend, friendlyError, type BackupResult, type FilesStatus } from "../lib/db";
 import { saveSetting, saveBatch, rateUpsert, ownerUpsert } from "../lib/repo";
 import { CURRENCIES } from "../lib/currencies";
 import { fmtDate, fileSize, today, uid } from "../lib/format";
@@ -11,14 +11,14 @@ import { saveBytes } from "../lib/files";
 import ImportDialog from "./ImportDialog";
 import { Categories } from "./SettingsCategories";
 import { Confirm } from "../components/Menu";
-import type { Owner } from "../lib/types";
+import type { AttachmentMeta, Owner } from "../lib/types";
 
 const TABS = [
   ["categories", "Categories & types", "grid"],
   ["owners", "Owners", "user"],
   ["currencies", "Currencies & rates", "coin"],
   ["security", "Password & lock", "lock"],
-  ["backups", "Backups", "folder"],
+  ["backups", "Backups & files", "folder"],
   ["data", "Import & export", "upload"],
   ["prefs", "Preferences", "cog"],
 ] as const;
@@ -184,11 +184,17 @@ async function afterSecretChange(folder: string | null): Promise<boolean> {
   if (!b.isDesktop) return false;
   try {
     await b.backupNow(null);
-    if (folder) await b.backupNow(folder).catch(() => {});
+    if (folder) { await b.backupNow(folder); await saveSetting("last_offsite_backup", today()); }
     return true;
   } catch {
     return false;
   }
+}
+
+/** "512 of 512 files safe" */
+export function checkLine(r: BackupResult): string {
+  if (!r.total) return "No photos or files to include.";
+  return r.safe === r.total ? `${r.safe} of ${r.total} files safe` : `${r.safe} of ${r.total} files safe. ${r.total - r.safe} could not be copied`;
 }
 
 function Backups() {
@@ -197,26 +203,88 @@ function Backups() {
   const [restore, setRestore] = useState<string | null>(null);
   const [pw, setPw] = useState("");
   const [err, setErr] = useState("");
-  const refresh = async () => setList(await (await backend()).backupList());
-  useEffect(() => { refresh(); }, []);
-  if (!isDesktop) return <div className="card"><h3>Backups</h3><div className="mut" style={{ marginTop: 8 }}>Backups are made by the desktop app.</div></div>;
+  const [status, setStatus] = useState<FilesStatus | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [everything, setEverything] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [last, setLast] = useState<string | null>(null);
+  const refresh = async () => {
+    const b = await backend();
+    setList(await b.backupList());
+    setStatus(await b.filesStatus(false).catch(() => null));
+  };
+  useEffect(() => { refresh(); }, [data]);
   const name = (p: string) => p.split(/[\\/]/).pop()!;
   const changed = data.settings.password_changed_at;
   const isOld = (n: string) => { const m = n.match(/(\d{4}-\d{2}-\d{2}-\d{6})/); return !!changed && !!m && m[1] < changed; };
+  const offsite = data.settings.last_offsite_backup;
+  const offsiteDays = offsite ? Math.floor((Date.parse(today()) - Date.parse(offsite)) / 86400000) : null;
+  const nFiles = data.attachments.length;
+
+  const backUpNow = async () => {
+    setBusy(true);
+    try {
+      const b = await backend();
+      const r = await b.backupNow(null);
+      let msg = "Backup saved on this computer";
+      if (data.settings.backup_folder) {
+        const f = await b.backupNow(data.settings.backup_folder);
+        await saveSetting("last_offsite_backup", today());
+        msg = `Backup saved to your backup folder${f.copied ? ` (${f.copied} new file${f.copied === 1 ? "" : "s"} copied)` : ""}. ${checkLine(f)}`;
+        setLast(msg);
+      } else setLast(`${msg}. ${checkLine({ ...r, safe: r.safe })} on this computer.`);
+      await reload(); toast(msg); refresh();
+    } catch (e) { toast(friendlyError(e), "error"); } finally { setBusy(false); }
+  };
+  const saveFile = async () => {
+    const b = await backend();
+    const p = await b.pickSavePath(`Ledgerly-backup-${today()}${everything ? "" : "-data-only"}.ledgerly`, "ledgerly", "Ledgerly backup");
+    if (!p) return;
+    setBusy(true);
+    try {
+      const r = await b.backupSave(p, everything);
+      await saveSetting("last_offsite_backup", today());
+      const msg = everything ? `Backup saved: ${name(r.path)}. ${checkLine(r)}` : `Backup saved (data only, without photos and files): ${name(r.path)}`;
+      setLast(msg); setSaving(false); await reload(); toast(msg);
+    } catch (e) { toast(friendlyError(e), "error"); } finally { setBusy(false); }
+  };
+
+  if (!isDesktop) return <div className="card"><h3>Backups</h3><div className="mut" style={{ marginTop: 8 }}>Backups are made by the desktop app.</div><Trash /></div>;
   return (
     <>
+      {(offsiteDays == null || offsiteDays > 30) && (data.assets.length > 0) && (
+        <div className="card" style={{ background: "#FFF7ED", borderColor: "#FED7AA", display: "flex", gap: 12, alignItems: "center" }}>
+          <Icon name="alert" size={18} color="#C2410C" />
+          <div style={{ flex: 1, fontSize: 13.5 }}>{offsite ? `Your last backup outside this computer's Ledgerly folder was ${offsiteDays} days ago.` : "You haven't saved a backup outside this computer yet."} If this computer is lost or broken, only such a backup brings your data back.</div>
+        </div>
+      )}
       <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <h3>Backups</h3>
         <div className="mut" style={{ fontSize: 13.5, lineHeight: 1.6 }}>
-          Ledgerly keeps a daily copy of your vault (the last 10) on this computer. A backup is encrypted with your password, so it is safe on a USB drive or an external disk. To protect against losing this computer, choose a backup folder on an external drive.
+          Every day Ledgerly keeps a copy of your data (the last 10) on this computer. Your photos and files stay in the vault's files folder and are not copied each day.
+          To protect against losing this computer, choose a backup folder on an external drive, or save a backup file there. Backups are encrypted with your password.
         </div>
         <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-          <button className="btn" onClick={async () => { try { const p = await (await backend()).backupNow(data.settings.backup_folder); toast("Backup saved: " + name(p)); refresh(); } catch (e) { toast(friendlyError(e), "error"); } }}><Icon name="download" size={16} color="#fff" /> Back up now</button>
+          <button className="btn" disabled={busy} onClick={backUpNow}><Icon name="download" size={16} color="#fff" /> Back up now</button>
+          <button className="pill" disabled={busy} onClick={() => setSaving(true)}><Icon name="file" size={15} /> Save a backup file…</button>
           <button className="pill" onClick={async () => { const f = await (await backend()).pickFolder(); if (f) { await saveSetting("backup_folder", f); await reload(); toast("Backup folder set"); } }}><Icon name="folder" size={15} /> {data.settings.backup_folder ? "Change backup folder" : "Choose a backup folder"}</button>
-          {data.settings.backup_folder && <span className="mut" style={{ fontSize: 12.5 }}>{data.settings.backup_folder}</span>}
         </div>
-        <div className="mut" style={{ fontSize: 12.5 }}>With a backup folder set, "Back up now" and the daily backup also write a copy there.</div>
+        {data.settings.backup_folder && <div className="mut" style={{ fontSize: 12.5 }}>Backup folder: {data.settings.backup_folder}. "Back up now" and the daily backup write a copy of your data there and copy only the photos and files it doesn't have yet (into Ledgerly-files).</div>}
+        {last && <div className="chip up" style={{ alignSelf: "flex-start", fontWeight: 500 }}><Icon name="check" size={13} /> {last}</div>}
+        <div className="mut" style={{ fontSize: 12.5 }}>Last backup outside this computer's Ledgerly folder: {offsite ? fmtDate(offsite) : "never"}</div>
       </div>
+      <div className="card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <h3>Photos and files</h3>
+        {status && (
+          <div style={{ fontSize: 13.5 }}>
+            {status.referenced ? <>{status.present} of {status.referenced} files safe in the vault{data.trash.length ? ` (${data.trash.length} in the trash)` : ""}{status.missing.length ? <span className="err"> · {status.missing.length} missing</span> : ""} · {fileSize(status.bytes)}</> : "No photos or files yet."}
+            <span className="mut"> · data {fileSize(status.db_bytes)}</span>
+          </div>
+        )}
+        <div className="mut" style={{ fontSize: 12.5 }}>{nFiles} file{nFiles === 1 ? "" : "s"} attached. Each is encrypted on its own, and the same photo added twice is stored once.</div>
+        <div><button className="pill" onClick={async () => { setStatus(await (await backend()).filesStatus(true)); toast("Every file was opened and checked"); }}>Check every file</button></div>
+      </div>
+      <Trash />
       <div className="card" style={{ padding: 0 }}>
         <div style={{ padding: "16px 20px", display: "flex", alignItems: "center" }}>
           <h3 style={{ flex: 1 }}>Backups on this computer</h3>
@@ -227,9 +295,18 @@ function Backups() {
           {!list.length && <tr><td className="mut">No backups yet.</td></tr>}
         </tbody></table>
       </div>
+      {saving && (
+        <Modal title="Save a backup file" onClose={() => setSaving(false)}>
+          <label style={{ display: "flex", gap: 10, alignItems: "flex-start" }}><input type="radio" style={{ marginTop: 4 }} checked={everything} onChange={() => setEverything(true)} />
+            <span><b>Everything</b> (recommended)<br /><span className="mut" style={{ fontSize: 13 }}>Your data plus {nFiles === 1 ? "your 1 photo or file" : `all ${nFiles} photos and files`}{status ? `, about ${fileSize(status.bytes + status.db_bytes)}` : ""}. One file brings everything back.</span></span></label>
+          <label style={{ display: "flex", gap: 10, alignItems: "flex-start" }}><input type="radio" style={{ marginTop: 4 }} checked={!everything} onChange={() => setEverything(false)} />
+            <span><b>Data only</b><br /><span className="mut" style={{ fontSize: 13 }}>Assets, values and settings without photos and files. Small, but restoring it on another computer brings no photos.</span></span></label>
+          <div className="modal-foot"><button className="pill" onClick={() => setSaving(false)}>Cancel</button><button className="btn" disabled={busy} onClick={saveFile}>{busy ? "Saving…" : "Choose where to save…"}</button></div>
+        </Modal>
+      )}
       {restore && (
         <Modal title="Restore this backup?" onClose={() => { setRestore(null); setErr(""); }}>
-          <div style={{ lineHeight: 1.6 }}>Your current data will be replaced by <b>{name(restore)}</b>. A safety copy of the current data is saved first. Type the password that was in use when this backup was made.</div>
+          <div style={{ lineHeight: 1.6 }}>Your current data will be replaced by <b>{name(restore)}</b>. A safety copy of the current data is saved first. Photos and files already on this computer are kept; ones in the backup that are missing here are added. Type the password that was in use when this backup was made.</div>
           <input className="input" type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Password" />
           {err && <div className="err">{err}</div>}
           <div className="modal-foot"><button className="pill" onClick={() => setRestore(null)}>Cancel</button>
@@ -237,6 +314,41 @@ function Backups() {
         </Modal>
       )}
     </>
+  );
+}
+
+/** Deleted files stay 30 days, then go for good. */
+function Trash() {
+  const { data, reload, toast } = useApp();
+  const [purge, setPurge] = useState<AttachmentMeta | null>(null);
+  if (!data.trash.length) return null;
+  const where = (f: AttachmentMeta) => (f.asset_id ? data.assets.find((a) => a.id === f.asset_id)?.name : data.policies.find((p) => p.id === f.policy_id)?.insurer) ?? "—";
+  const daysLeft = (f: AttachmentMeta) => Math.max(0, 30 - Math.floor((Date.now() - Date.parse((f.deleted_at ?? "").replace(" ", "T") + "Z")) / 86400000));
+  return (
+    <div className="card" style={{ padding: 0 }}>
+      <div style={{ padding: "16px 20px" }}><h3>Trash</h3><div className="mut" style={{ fontSize: 12.5, marginTop: 4 }}>Deleted photos and files are kept for 30 days.</div></div>
+      <table className="tbl"><tbody>
+        {data.trash.map((f) => (
+          <tr key={f.id}>
+            <td><b style={{ fontWeight: 600 }}>{f.name}</b><div className="mut" style={{ fontSize: 12 }}>{f.kind} · {where(f)}</div></td>
+            <td className="mut">{fileSize(f.size)}</td>
+            <td className="mut">{daysLeft(f)} days left</td>
+            <td className="num" style={{ whiteSpace: "nowrap" }}>
+              <button className="pill" onClick={async () => { await saveBatch([{ sql: "UPDATE attachments SET deleted_at=NULL WHERE id=?", params: [f.id] }]); await reload(); toast(`${f.name} restored`); }}><Icon name="restore" size={13} /> Restore</button>{" "}
+              <button className="btn ghost" style={{ color: "#DC2626" }} onClick={() => setPurge(f)}>Delete now</button>
+            </td>
+          </tr>
+        ))}
+      </tbody></table>
+      {purge && (
+        <Confirm title={`Delete “${purge.name}” for good?`} onKeep={() => setPurge(null)} onDelete={async () => {
+          const b = await backend();
+          await saveBatch([{ sql: "DELETE FROM attachments WHERE id=?", params: [purge.id] }]);
+          await b.filesGc().catch(() => 0);
+          await reload(); setPurge(null); toast("Deleted");
+        }}>It can't be restored after this, except from a backup that has it.</Confirm>
+      )}
+    </div>
   );
 }
 

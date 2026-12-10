@@ -6,6 +6,7 @@ import { Modal } from "./ui";
 import { backend, b64encode, b64decode, friendlyError } from "../lib/db";
 import { saveBytes, pickFile } from "../lib/files";
 import type { AttachmentMeta } from "../lib/types";
+import { prepareFile, makeThumb } from "../lib/images";
 
 const MAX_FILE = 25 * 1024 * 1024;
 
@@ -19,6 +20,7 @@ export function Files({ assetId, policyId, kinds, title = "Files" }: { assetId?:
   const [kind, setKind] = useState(kinds[0] ?? "Other");
   const [docDate, setDocDate] = useState("");
   const [open, setOpen] = useState<AttachmentMeta | null>(null);
+  const [keepOriginal, setKeepOriginal] = useState(() => localStorage.getItem("keepOriginal") === "1");
   const shown = files.filter((f) => !filter || f.kind === filter);
   const kindsUsed = [...new Set(files.map((f) => f.kind))];
 
@@ -27,13 +29,16 @@ export function Files({ assetId, policyId, kinds, title = "Files" }: { assetId?:
     setBusy(true);
     try {
       const b = await backend();
+      let saved = 0, before = 0, after = 0;
       for (const f of pending) {
         if (f.size > MAX_FILE) { toast(`${f.name} is over 25 MB. Try a smaller scan.`, "error"); continue; }
-        const bytes = new Uint8Array(await f.arrayBuffer());
-        await b.attachmentPut({ id: uid(), asset_id: assetId ?? null, policy_id: policyId ?? null, name: f.name, kind, mime: f.type || guessMime(f.name), doc_date: docDate || null, data_b64: b64encode(bytes) });
+        const p = await prepareFile(f, f.type || guessMime(f.name), keepOriginal);
+        await b.attachmentPut({ id: uid(), asset_id: assetId ?? null, policy_id: policyId ?? null, name: p.name, kind, mime: p.mime, doc_date: docDate || null, data_b64: b64encode(p.bytes), thumb_b64: p.thumb ? b64encode(p.thumb) : null });
+        if (p.shrunk) { saved++; before += f.size; after += p.bytes.length; }
       }
       await reload();
-      toast(pending.length === 1 ? "File added" : `${pending.length} files added`);
+      const n = pending.length;
+      toast((n === 1 ? "File added" : `${n} files added`) + (saved ? `. Photo${saved > 1 ? "s" : ""} made smaller: ${fileSize(before)} → ${fileSize(after)}` : ""));
       setPending(null);
       setDocDate("");
     } catch (e) {
@@ -67,7 +72,7 @@ export function Files({ assetId, policyId, kinds, title = "Files" }: { assetId?:
         </div>
       </div>
       {kinds.length > 0 && !files.length && <div className="mut" style={{ fontSize: 12.5, marginTop: 10 }}>Suggested: {kinds.filter((k) => k !== "Other").join(", ")}.</div>}
-      <div className="mut" style={{ fontSize: 12, marginTop: 10, display: "flex", gap: 6, alignItems: "center" }}><Icon name="lock" size={13} /> Files are encrypted inside your Ledgerly data and never uploaded.</div>
+      <div className="mut" style={{ fontSize: 12, marginTop: 10, display: "flex", gap: 6, alignItems: "center" }}><Icon name="lock" size={13} /> Files are encrypted in your Ledgerly vault on this computer and never uploaded.</div>
 
       {pending && (
         <Modal title={pending.length === 1 ? `Add “${pending[0].name}”` : `Add ${pending.length} files`} onClose={() => setPending(null)}>
@@ -75,10 +80,16 @@ export function Files({ assetId, policyId, kinds, title = "Files" }: { assetId?:
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>{[...new Set([...kinds, "Other"])].map((k) => <button key={k} className={"filter" + (kind === k ? " on" : "")} onClick={() => setKind(k)}>{k}</button>)}</div>
           </div>
           <div className="field"><label>Document date (optional)</label><input className="input" type="date" value={docDate} onChange={(e) => setDocDate(e.target.value)} style={{ maxWidth: 220 }} /></div>
+          {pending.some((f) => (f.type || guessMime(f.name)).startsWith("image/")) && (
+            <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 13.5 }}>
+              <input type="checkbox" style={{ marginTop: 3 }} checked={keepOriginal} onChange={(e) => { setKeepOriginal(e.target.checked); localStorage.setItem("keepOriginal", e.target.checked ? "1" : "0"); }} />
+              <span>Keep original photo size<br /><span className="mut" style={{ fontSize: 12.5 }}>Off: large photos are saved at about 2,500 pixels, sharp enough to read a title or receipt, and much smaller. PDFs are never changed.</span></span>
+            </label>
+          )}
           <div className="modal-foot"><button className="pill" onClick={() => setPending(null)}>Cancel</button><button className="btn" disabled={busy} onClick={upload}>{busy ? "Encrypting…" : "Add"}</button></div>
         </Modal>
       )}
-      {open && <Viewer f={open} onClose={() => setOpen(null)} onDeleted={async () => { await (await backend()).execute("DELETE FROM attachments WHERE id=?", [open.id]); await reload(); setOpen(null); toast("File deleted"); }} />}
+      {open && <Viewer f={open} onClose={() => setOpen(null)} onDeleted={async () => { await (await backend()).execute("UPDATE attachments SET deleted_at=datetime('now') WHERE id=?", [open.id]); await reload(); setOpen(null); toast("Moved to the trash. You can restore it for 30 days in Settings → Backups & files."); }} />}
     </div>
   );
 }
@@ -109,9 +120,39 @@ function useBlobUrl(f: AttachmentMeta | null, enabled: boolean) {
   return url;
 }
 
+/** The small preview kept in the database; made once for files from before the photo vault. */
+function useThumbUrl(f: AttachmentMeta, enabled: boolean) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let u: string | null = null;
+    let live = true;
+    (async () => {
+      const b = await backend();
+      let bytes: Uint8Array | null = null;
+      if (f.has_thumb) {
+        const v = (await b.query("SELECT thumb FROM attachments WHERE id=?", [f.id]))[0]?.thumb;
+        bytes = v instanceof Uint8Array ? v : typeof v === "string" && v ? b64decode(v) : null;
+      }
+      if (!bytes && f.size < 25e6) {
+        const full = await b.attachmentGet(f.id);
+        if (full) {
+          bytes = await makeThumb(b64decode(full), f.mime || "");
+          if (bytes) await b.execute("UPDATE attachments SET thumb=? WHERE id=?", [b64encode(bytes), f.id]).catch(() => {});
+        }
+      }
+      if (!live || !bytes) return;
+      u = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "image/jpeg" }));
+      setUrl(u);
+    })().catch(() => {});
+    return () => { live = false; if (u) URL.revokeObjectURL(u); };
+  }, [f.id, f.has_thumb, enabled]);
+  return url;
+}
+
 function Tile({ f, onClick }: { f: AttachmentMeta; onClick: () => void }) {
-  const isImg = (f.mime ?? "").startsWith("image/") && f.mime !== "image/heic";
-  const url = useBlobUrl(f, isImg && f.size < 8e6);
+  const isImg = (f.mime ?? "").startsWith("image/");
+  const url = useThumbUrl(f, isImg);
   return (
     <div className="tile" onClick={onClick} title={f.name}>
       <div className="thumb">{url ? <img src={url} alt="" /> : <Icon name="file" size={30} color="#94A3B8" />}</div>
@@ -145,7 +186,7 @@ function Viewer({ f, onClose, onDeleted }: { f: AttachmentMeta; onClose: () => v
       </div>
       <div className="modal-foot">
         {!sure ? <button className="btn ghost" style={{ color: "#DC2626", marginRight: "auto" }} onClick={() => setSure(true)}><Icon name="trash" size={14} /> Delete</button>
-          : <button className="btn danger" style={{ marginRight: "auto" }} onClick={onDeleted}>Yes, delete this file</button>}
+          : <button className="btn danger" style={{ marginRight: "auto" }} onClick={onDeleted}>Move to trash</button>}
         <button className="pill" onClick={save}><Icon name="download" size={15} /> Save a copy</button>
         <button className="btn" onClick={onClose}>Close</button>
       </div>

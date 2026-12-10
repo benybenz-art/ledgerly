@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { backend, friendlyError } from "./lib/db";
-import { ensureSchema, loadAll } from "./lib/repo";
+import { ensureSchema, loadAll, saveSetting } from "./lib/repo";
 import type { Data } from "./lib/types";
 import { AppCtx, type Route } from "./lib/store";
 import Reminders from "./screens/Reminders";
@@ -79,14 +79,29 @@ export default function App() {
     setPhase("open");
     const b = await backend();
     if (b.isDesktop) {
+      // One-time: move photos and files out of the database into the encrypted files folder.
+      try {
+        const m = await b.filesMigrate();
+        if (m.moved) {
+          setData(await loadAll());
+          toast(`Moved ${m.moved} file${m.moved === 1 ? "" : "s"} into the photo vault. A full backup was made first.`);
+        }
+      } catch (e) {
+        console.warn("photo vault move failed", e);
+        toast("Couldn't move files into the photo vault yet: " + friendlyError(e) + ". Your files are still safe in the database.", "error");
+      }
+      // Trash older than 30 days, and files nothing refers to.
+      await b.filesGc().catch((e) => console.warn("files gc failed", e));
       // A quiet daily safety copy into the app's own backup folder (keeps the last 10).
       try {
         const list = await b.backupList();
-        const newest = list.find((x) => !x.path.includes("Before-restore"))?.path ?? "";
+        const newest = list.find((x) => /Ledgerly-backup-/.test(x.path))?.path ?? "";
         const stamp = newest.match(/(\d{4}-\d{2}-\d{2})/)?.[1];
         if (stamp !== today()) {
           await b.backupNow(null);
-          if (d.settings.backup_folder) await b.backupNow(d.settings.backup_folder).catch(() => {});
+          if (d.settings.backup_folder) {
+            await b.backupNow(d.settings.backup_folder).then(() => saveSetting("last_offsite_backup", today())).catch(() => {});
+          }
         }
         setLastBackup(today());
       } catch (e) {

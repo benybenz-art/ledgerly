@@ -19,7 +19,11 @@ function shift(date: string, months: number) {
 }
 
 export default function Overview() {
-  const { data, asOf, setAsOf, hidden, setHidden, go } = useApp();
+  const { data, asOf, setAsOf, hidden, setHidden, go, isDesktop } = useApp();
+  // Remind when the last backup outside this computer's Ledgerly folder is over 30 days old.
+  const offsite = data.settings.last_offsite_backup;
+  const offsiteDays = offsite ? Math.floor((Date.parse(today()) - Date.parse(offsite)) / 86400000) : null;
+  const needOffsite = isDesktop && data.assets.length > 0 && (offsiteDays == null || offsiteDays > 30);
   const [range, setRange] = useState<"3M" | "YTD" | "1Y" | "All">("YTD");
   const [split, setSplit] = useState<"type" | "category" | "currency" | "owner">("type");
   const [importing, setImporting] = useState(false);
@@ -93,6 +97,13 @@ export default function Overview() {
         <button className="iconbtn" title={hidden ? "Show amounts" : "Hide amounts"} onClick={() => setHidden(!hidden)}><Icon name={hidden ? "eyeoff" : "eye"} /></button>
         <button className="btn" onClick={() => go({ name: "update" })}><Icon name="edit" size={16} color="#fff" /> Update values</button>
       </div>
+      {needOffsite && (
+        <div className="card" style={{ background: "#FFF7ED", borderColor: "#FED7AA", display: "flex", gap: 12, alignItems: "center", padding: "12px 16px" }}>
+          <Icon name="alert" size={17} color="#C2410C" />
+          <div style={{ flex: 1, fontSize: 13.5 }}>{offsite ? `Your last backup to a drive or another folder was ${offsiteDays} days ago.` : "Your data is only on this computer. Save a backup to an external drive."}</div>
+          <button className="pill" onClick={() => go({ name: "settings", tab: "backups" })}>Back up</button>
+        </div>
+      )}
 
       <div className="row" style={{ alignItems: "stretch", flexWrap: "wrap" }}>
         <div className="card" style={{ flex: "1.65 1 520px", padding: "22px 24px" }}>

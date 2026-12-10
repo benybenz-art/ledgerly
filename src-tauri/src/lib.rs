@@ -20,9 +20,13 @@ use std::{
 };
 use tauri::{Manager, State};
 
+mod files;
+use files::{FileKeys, FILES_DIR, FOLDER_FILES_DIR};
+
 const DB_FILE: &str = "ledgerly.db";
 const VAULT_FILE: &str = "vault.json";
-const BACKUP_MAGIC: &[u8] = b"LEDGERLY-BACKUP-1\n";
+const BACKUP_MAGIC: &[u8] = b"LEDGERLY-BACKUP-1\n"; // data only
+const BACKUP_MAGIC2: &[u8] = b"LEDGERLY-BACKUP-2\n"; // data + vault files
 const AUTO_BACKUPS_KEPT: usize = 10;
 
 type CmdResult<T> = Result<T, String>;
@@ -114,7 +118,22 @@ fn open_db(path: &Path, master: &[u8; 32]) -> CmdResult<Connection> {
 
 struct Vault {
     conn: Option<Connection>,
+    keys: Option<FileKeys>,
     dir: PathBuf,
+}
+
+impl Vault {
+    fn open_with(&mut self, conn: Connection, master: &[u8; 32]) {
+        self.conn = Some(conn);
+        self.keys = Some(FileKeys::from_master(master));
+    }
+    fn close(&mut self) {
+        self.conn = None;
+        self.keys = None;
+    }
+    fn files_root(&self) -> PathBuf {
+        self.dir.join(FILES_DIR)
+    }
 }
 
 struct AppState(Mutex<Vault>);
@@ -175,7 +194,7 @@ fn vault_create(state: State<AppState>, password: String) -> CmdResult<String> {
     let _ = fs::remove_file(v.dir.join(DB_FILE));
     let conn = open_db(&v.dir.join(DB_FILE), &master)?;
     write_atomic(&v.dir.join(VAULT_FILE), serde_json::to_string_pretty(&vf).map_err(err)?.as_bytes())?;
-    v.conn = Some(conn);
+    v.open_with(conn, &master);
     Ok(recovery)
 }
 
@@ -185,7 +204,7 @@ fn vault_unlock(state: State<AppState>, password: String) -> CmdResult<()> {
     let vf = read_vault_file(&v.dir)?;
     let master = unwrap(&vf.password, &password)?;
     let conn = open_db(&v.dir.join(DB_FILE), &master)?;
-    v.conn = Some(conn);
+    v.open_with(conn, &master);
     Ok(())
 }
 
@@ -200,7 +219,7 @@ fn vault_recover(state: State<AppState>, recovery_key: String, new_password: Str
     let conn = open_db(&v.dir.join(DB_FILE), &master)?;
     vf.password = wrap(&master, &new_password)?;
     write_atomic(&v.dir.join(VAULT_FILE), serde_json::to_string_pretty(&vf).map_err(err)?.as_bytes())?;
-    v.conn = Some(conn);
+    v.open_with(conn, &master);
     Ok(())
 }
 
@@ -230,7 +249,7 @@ fn vault_new_recovery_key(state: State<AppState>, password: String) -> CmdResult
 #[tauri::command]
 fn vault_lock(state: State<AppState>) -> CmdResult<()> {
     let mut v = state.0.lock().map_err(err)?;
-    v.conn = None;
+    v.close();
     Ok(())
 }
 
@@ -328,7 +347,13 @@ fn db_batch(state: State<AppState>, statements: Vec<Stmt>) -> CmdResult<usize> {
     Ok(n)
 }
 
-// ---------- attachments (binary) ----------
+// ---------- attachments: the photo vault ----------
+
+macro_rules! keys {
+    ($v:expr) => {
+        $v.keys.as_ref().ok_or_else(|| "LOCKED".to_string())?
+    };
+}
 
 #[tauri::command]
 fn attachment_put(
@@ -341,13 +366,19 @@ fn attachment_put(
     mime: String,
     doc_date: Option<String>,
     data_b64: String,
+    thumb_b64: Option<String>,
 ) -> CmdResult<()> {
     let v = state.0.lock().map_err(err)?;
     let data = B64.decode(data_b64).map_err(err)?;
+    let thumb = match thumb_b64 {
+        Some(t) if !t.is_empty() => Some(B64.decode(t).map_err(err)?),
+        _ => None,
+    };
+    let blob = files::store(&v.files_root(), keys!(v), &data)?;
     conn!(v)
         .execute(
-            "INSERT INTO attachments (id, asset_id, policy_id, name, kind, mime, size, doc_date, data, added_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9, datetime('now'))",
-            rusqlite::params![id, asset_id, policy_id, name, kind, mime, data.len() as i64, doc_date, data],
+            "INSERT INTO attachments (id, asset_id, policy_id, name, kind, mime, size, doc_date, data, blob, thumb, added_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,NULL,?9,?10, datetime('now'))",
+            rusqlite::params![id, asset_id, policy_id, name, kind, mime, data.len() as i64, doc_date, blob, thumb],
         )
         .map_err(err)?;
     Ok(())
@@ -356,10 +387,105 @@ fn attachment_put(
 #[tauri::command]
 fn attachment_get(state: State<AppState>, id: String) -> CmdResult<String> {
     let v = state.0.lock().map_err(err)?;
-    let data: Vec<u8> = conn!(v)
-        .query_row("SELECT data FROM attachments WHERE id = ?1", [id], |r| r.get(0))
+    let (blob, data): (Option<String>, Option<Vec<u8>>) = conn!(v)
+        .query_row("SELECT blob, data FROM attachments WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(err)?;
-    Ok(B64.encode(data))
+    match (blob, data) {
+        (Some(b), _) => Ok(B64.encode(files::load(&v.files_root(), keys!(v), &b)?)),
+        (None, Some(d)) => Ok(B64.encode(d)), // not moved to the vault yet
+        _ => Err("This file is missing.".into()),
+    }
+}
+
+fn referenced_blobs(conn: &Connection) -> CmdResult<Vec<String>> {
+    let mut st = conn.prepare("SELECT DISTINCT blob FROM attachments WHERE blob IS NOT NULL ORDER BY blob").map_err(err)?;
+    let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(err)?;
+    Ok(rows.filter_map(|r| r.ok()).collect())
+}
+
+#[derive(Serialize)]
+struct MigrateResult {
+    moved: usize,
+    backup: Option<String>,
+}
+
+/// One-time move of attachments out of the database into the photo vault.
+/// A full backup is made first; each file is verified before its copy in the database is removed.
+#[tauri::command]
+fn files_migrate(state: State<AppState>) -> CmdResult<MigrateResult> {
+    let mut v = state.0.lock().map_err(err)?;
+    let root = v.files_root();
+    let keys = keys!(v).clone();
+    let pending: Vec<(String, Vec<u8>)> = {
+        let c = conn!(v);
+        let mut st = c.prepare("SELECT id, data FROM attachments WHERE data IS NOT NULL").map_err(err)?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))).map_err(err)?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
+    if pending.is_empty() {
+        return Ok(MigrateResult { moved: 0, backup: None });
+    }
+    let backup = v.dir.join("backups").join(format!("Before-photo-vault-{}", backup_name()));
+    write_atomic(&backup, &make_backup_bytes(&v.dir)?)?;
+    let mut done: Vec<(String, String)> = Vec::new();
+    for (id, data) in &pending {
+        let name = files::store(&root, &keys, data)?; // written, read back and checked
+        if files::load(&root, &keys, &name)? != *data {
+            return Err("A file did not verify; nothing was removed from the database.".into());
+        }
+        done.push((id.clone(), name));
+    }
+    let c = v.conn.as_mut().ok_or_else(|| "LOCKED".to_string())?;
+    let tx = c.transaction().map_err(err)?;
+    for (id, name) in &done {
+        tx.execute("UPDATE attachments SET blob=?1, data=NULL WHERE id=?2", rusqlite::params![name, id]).map_err(err)?;
+    }
+    tx.commit().map_err(err)?;
+    c.execute_batch("VACUUM;").map_err(err)?; // shrink ledgerly.db now the photos are out
+    Ok(MigrateResult { moved: done.len(), backup: Some(backup.to_string_lossy().to_string()) })
+}
+
+#[derive(Serialize)]
+struct FilesStatus {
+    referenced: usize,
+    present: usize,
+    missing: Vec<String>,
+    bytes: u64,
+    db_bytes: u64,
+}
+
+/// Are all files the database refers to present and readable?
+#[tauri::command]
+fn files_status(state: State<AppState>, deep: bool) -> CmdResult<FilesStatus> {
+    let v = state.0.lock().map_err(err)?;
+    let root = v.files_root();
+    let names = referenced_blobs(conn!(v))?;
+    let keys = keys!(v);
+    let mut present = 0;
+    let mut missing = Vec::new();
+    let mut bytes = 0u64;
+    for n in &names {
+        let p = files::blob_path(&root, n)?;
+        let ok = if deep { files::check(&root, keys, n).is_ok() } else { p.exists() };
+        if ok {
+            present += 1;
+            bytes += fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+        } else {
+            missing.push(n[..8].to_string());
+        }
+    }
+    let db_bytes = fs::metadata(v.dir.join(DB_FILE)).map(|m| m.len()).unwrap_or(0);
+    Ok(FilesStatus { referenced: names.len(), present, missing, bytes, db_bytes })
+}
+
+/// Empty the trash (files deleted more than 30 days ago) and remove stored files nothing refers to.
+#[tauri::command]
+fn files_gc(state: State<AppState>) -> CmdResult<usize> {
+    let v = state.0.lock().map_err(err)?;
+    let c = conn!(v);
+    c.execute("DELETE FROM attachments WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', '-30 days')", []).map_err(err)?;
+    let refs: std::collections::HashSet<String> = referenced_blobs(c)?.into_iter().collect();
+    Ok(files::collect_garbage(&v.files_root(), &refs))
 }
 
 // ---------- backups ----------
@@ -375,33 +501,98 @@ fn make_backup_bytes(dir: &Path) -> CmdResult<Vec<u8>> {
     Ok(out)
 }
 
+/// "Everything" backup: data plus every vault file (copied still encrypted).
+/// Returns the bytes and how many of the files were readable and included.
+fn make_full_backup(dir: &Path, keys: &FileKeys, names: &[String]) -> CmdResult<(Vec<u8>, usize)> {
+    let vault = fs::read(dir.join(VAULT_FILE)).map_err(err)?;
+    let db = fs::read(dir.join(DB_FILE)).map_err(err)?;
+    let root = dir.join(FILES_DIR);
+    let mut out = Vec::with_capacity(db.len() + vault.len() + 64);
+    out.extend_from_slice(BACKUP_MAGIC2);
+    out.extend_from_slice(&(vault.len() as u64).to_le_bytes());
+    out.extend_from_slice(&vault);
+    out.extend_from_slice(&(db.len() as u64).to_le_bytes());
+    out.extend_from_slice(&db);
+    let mut items: Vec<(&String, Vec<u8>)> = Vec::new();
+    for n in names {
+        if let Ok(sealed) = files::read_sealed(&root, n) {
+            if keys.open(n, &sealed).is_ok() {
+                items.push((n, sealed));
+            }
+        }
+    }
+    out.extend_from_slice(&(items.len() as u64).to_le_bytes());
+    for (n, sealed) in &items {
+        out.extend_from_slice(n.as_bytes()); // always 64 bytes
+        out.extend_from_slice(&(sealed.len() as u64).to_le_bytes());
+        out.extend_from_slice(sealed);
+    }
+    Ok((out, items.len()))
+}
+
 fn backup_name() -> String {
     format!("Ledgerly-backup-{}.ledgerly", chrono::Local::now().format("%Y-%m-%d-%H%M%S"))
 }
 
-/// Writes an encrypted backup (same password) into `folder`, or the app's own backup folder.
+#[derive(Serialize)]
+struct BackupResult {
+    path: String,
+    /// files the data refers to
+    total: usize,
+    /// of those, how many are safe in this backup
+    safe: usize,
+    /// newly copied this time (folder backups)
+    copied: usize,
+}
+
+/// Daily / "Back up now".
+/// - No folder: data-only copy in the app's own backups folder (the last 10 are kept).
+/// - A folder (e.g. an external drive): a data copy there, plus any vault files the
+///   folder doesn't have yet in `Ledgerly-files/`.
 #[tauri::command]
-fn backup_now(state: State<AppState>, folder: Option<String>) -> CmdResult<String> {
+fn backup_now(state: State<AppState>, folder: Option<String>) -> CmdResult<BackupResult> {
     let v = state.0.lock().map_err(err)?;
-    conn!(v); // must be unlocked, so the file is consistent (no open transaction)
+    let names = referenced_blobs(conn!(v))?; // must be unlocked, so the file is consistent
+    let local = v.dir.join("backups");
     let target_dir = match folder {
         Some(f) if !f.is_empty() => PathBuf::from(f),
-        _ => v.dir.join("backups"),
+        _ => local.clone(),
     };
     fs::create_dir_all(&target_dir).map_err(err)?;
     let path = target_dir.join(backup_name());
     write_atomic(&path, &make_backup_bytes(&v.dir)?)?;
-    if target_dir == v.dir.join("backups") {
+    if target_dir == local {
         prune_backups(&target_dir);
+        // Daily copies hold the data only; the photos stay in the vault's files folder.
+        let root = v.files_root();
+        let safe = names.iter().filter(|n| files::blob_path(&root, n).map(|p| p.exists()).unwrap_or(false)).count();
+        return Ok(BackupResult { path: path.to_string_lossy().to_string(), total: names.len(), safe, copied: 0 });
     }
-    Ok(path.to_string_lossy().to_string())
+    let (safe, copied) = files::sync_to(&v.files_root(), &target_dir.join(FOLDER_FILES_DIR), keys!(v), &names);
+    Ok(BackupResult { path: path.to_string_lossy().to_string(), total: names.len(), safe, copied })
+}
+
+/// "Save a backup file…": one .ledgerly file, with everything (default) or the data only.
+#[tauri::command]
+fn backup_save(state: State<AppState>, path: String, everything: bool) -> CmdResult<BackupResult> {
+    let v = state.0.lock().map_err(err)?;
+    let names = referenced_blobs(conn!(v))?;
+    let (bytes, safe) = if everything { make_full_backup(&v.dir, keys!(v), &names)? } else { (make_backup_bytes(&v.dir)?, 0) };
+    write_atomic(Path::new(&path), &bytes)?;
+    // Read it back: the check line reflects what is really in the file.
+    let written = fs::read(&path).map_err(err)?;
+    let parsed = parse_backup(&written)?;
+    let safe = if everything { parsed.3.len().min(safe) } else { 0 };
+    Ok(BackupResult { path, total: names.len(), safe, copied: 0 })
 }
 
 fn prune_backups(dir: &Path) {
     if let Ok(rd) = fs::read_dir(dir) {
+        // Only the automatic copies; "Before-restore" and "Before-photo-vault" copies are kept.
         let mut files: Vec<PathBuf> = rd
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.extension().map(|x| x == "ledgerly").unwrap_or(false))
+            .filter(|p| p.file_name().map(|n| n.to_string_lossy().starts_with("Ledgerly-backup-")).unwrap_or(false))
             .collect();
         files.sort();
         while files.len() > AUTO_BACKUPS_KEPT {
@@ -429,27 +620,60 @@ fn backup_list(state: State<AppState>) -> CmdResult<Vec<BackupInfo>> {
     Ok(out)
 }
 
-fn parse_backup(bytes: &[u8]) -> CmdResult<(VaultFile, Vec<u8>, &[u8])> {
-    if !bytes.starts_with(BACKUP_MAGIC) {
+type Parsed<'a> = (VaultFile, Vec<u8>, &'a [u8], Vec<(String, &'a [u8])>);
+
+fn take_u64(b: &[u8], at: &mut usize) -> CmdResult<usize> {
+    if *at + 8 > b.len() {
+        return Err("This backup file is incomplete.".into());
+    }
+    let mut x = [0u8; 8];
+    x.copy_from_slice(&b[*at..*at + 8]);
+    *at += 8;
+    Ok(u64::from_le_bytes(x) as usize)
+}
+
+fn take<'a>(b: &'a [u8], at: &mut usize, n: usize) -> CmdResult<&'a [u8]> {
+    if *at + n > b.len() {
+        return Err("This backup file is incomplete.".into());
+    }
+    let s = &b[*at..*at + n];
+    *at += n;
+    Ok(s)
+}
+
+fn parse_backup(bytes: &[u8]) -> CmdResult<Parsed<'_>> {
+    let v2 = bytes.starts_with(BACKUP_MAGIC2);
+    if !v2 && !bytes.starts_with(BACKUP_MAGIC) {
         return Err("This is not a Ledgerly backup file.".into());
     }
-    let rest = &bytes[BACKUP_MAGIC.len()..];
-    let mut lenb = [0u8; 8];
-    lenb.copy_from_slice(&rest[..8]);
-    let n = u64::from_le_bytes(lenb) as usize;
-    let vault_bytes = rest[8..8 + n].to_vec();
+    let mut at = BACKUP_MAGIC.len();
+    let n = take_u64(bytes, &mut at)?;
+    let vault_bytes = take(bytes, &mut at, n)?.to_vec();
     let vf: VaultFile = serde_json::from_slice(&vault_bytes).map_err(err)?;
-    Ok((vf, vault_bytes, &rest[8 + n..]))
+    if !v2 {
+        return Ok((vf, vault_bytes, &bytes[at..], Vec::new()));
+    }
+    let dn = take_u64(bytes, &mut at)?;
+    let db = take(bytes, &mut at, dn)?;
+    let count = take_u64(bytes, &mut at)?;
+    let mut items = Vec::with_capacity(count);
+    for _ in 0..count {
+        let name = String::from_utf8_lossy(take(bytes, &mut at, 64)?).to_string();
+        let len = take_u64(bytes, &mut at)?;
+        items.push((name, take(bytes, &mut at, len)?));
+    }
+    Ok((vf, vault_bytes, db, items))
 }
 
 /// Restores a backup. The password must be the one that was in use when the backup was made.
-/// The current data is saved as a backup first.
+/// The current data is saved as a backup first. Vault files come from the backup itself
+/// ("Everything"), or from a Ledgerly-files folder beside it (folder backups).
 #[tauri::command]
 fn backup_restore(state: State<AppState>, path: String, password: String) -> CmdResult<()> {
     let mut v = state.0.lock().map_err(err)?;
     let mut bytes = Vec::new();
     fs::File::open(&path).map_err(err)?.read_to_end(&mut bytes).map_err(err)?;
-    let (vf, vault_bytes, db_bytes) = parse_backup(&bytes)?;
+    let (vf, vault_bytes, db_bytes, items) = parse_backup(&bytes)?;
     let master = unwrap(&vf.password, &password)?;
     // Verify the database opens before touching current data.
     let probe = v.dir.join("restore-probe.db");
@@ -457,14 +681,30 @@ fn backup_restore(state: State<AppState>, path: String, password: String) -> Cmd
     let ok = open_db(&probe, &master);
     let _ = fs::remove_file(&probe);
     ok?;
-    v.conn = None;
+    v.close();
     if v.dir.join(VAULT_FILE).exists() {
         let safety = make_backup_bytes(&v.dir)?;
         write_atomic(&v.dir.join("backups").join(format!("Before-restore-{}", backup_name())), &safety)?;
     }
     write_atomic(&v.dir.join(DB_FILE), db_bytes)?;
     write_atomic(&v.dir.join(VAULT_FILE), &vault_bytes)?;
-    v.conn = Some(open_db(&v.dir.join(DB_FILE), &master)?);
+    // Vault files: existing ones are kept (files never change), missing ones are added.
+    let keys = FileKeys::from_master(&master);
+    let root = v.dir.join(FILES_DIR);
+    for (name, sealed) in &items {
+        let _ = files::put_sealed(&root, &keys, name, sealed);
+    }
+    if let Some(side) = Path::new(&path).parent().map(|p| p.join(FOLDER_FILES_DIR)) {
+        if side.is_dir() {
+            for n in files::list(&side) {
+                if let Ok(sealed) = files::read_sealed(&side, &n) {
+                    let _ = files::put_sealed(&root, &keys, &n, &sealed);
+                }
+            }
+        }
+    }
+    let conn = open_db(&v.dir.join(DB_FILE), &master)?;
+    v.open_with(conn, &master);
     Ok(())
 }
 
@@ -502,7 +742,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = vault_dir(app.handle())?;
-            app.manage(AppState(Mutex::new(Vault { conn: None, dir })));
+            app.manage(AppState(Mutex::new(Vault { conn: None, keys: None, dir })));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -519,8 +759,12 @@ pub fn run() {
             db_batch,
             attachment_put,
             attachment_get,
+            files_migrate,
+            files_status,
+            files_gc,
             open_mail,
             backup_now,
+            backup_save,
             backup_list,
             backup_restore,
             file_read,
@@ -563,5 +807,31 @@ mod tests {
         assert!(!raw.windows(12).any(|w| w == b"secret-value"), "plaintext found on disk");
         assert!(open_db(&p, &[8u8; 32]).is_err());
         assert!(open_db(&p, &k1).is_ok());
+    }
+
+    #[test]
+    fn full_backup_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("ledgerly-bk-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let m = [9u8; 32];
+        let vf = VaultFile { version: 1, password: wrap(&m, "pw-123456").unwrap(), recovery: wrap(&m, "rk").unwrap() };
+        fs::write(dir.join(VAULT_FILE), serde_json::to_vec(&vf).unwrap()).unwrap();
+        fs::write(dir.join(DB_FILE), b"db-bytes").unwrap();
+        let k = FileKeys::from_master(&m);
+        let names: Vec<String> = ["a", "b"].iter().map(|x| files::store(&dir.join(FILES_DIR), &k, x.as_bytes()).unwrap()).collect();
+        let mut with_missing = names.clone();
+        with_missing.push("0".repeat(64));
+        let (bytes, safe) = make_full_backup(&dir, &k, &with_missing).unwrap();
+        assert_eq!(safe, 2);
+        let (_, _, db, items) = parse_backup(&bytes).unwrap();
+        assert_eq!(db, b"db-bytes");
+        assert_eq!(items.len(), 2);
+        // data-only backups still parse
+        let plain = make_backup_bytes(&dir).unwrap();
+        let (_, _, db1, items1) = parse_backup(&plain).unwrap();
+        assert_eq!(db1, b"db-bytes");
+        assert!(items1.is_empty());
+        assert!(parse_backup(&bytes[..bytes.len() - 3]).is_err());
     }
 }

@@ -99,6 +99,7 @@ export function seedStatements(): Stmt[] {
  * Upgrades, in order. Each runs once, in one transaction, and records the new version.
  * v2: owners, insurance policies, reminders, loan payments; attachments can belong to a policy.
  * v3: co-owners per asset; categories, types and extra fields can be hidden instead of deleted.
+ * v4: photo vault: attachments point to an encrypted file (blob), keep a small preview, and go to a 30-day trash.
  */
 export const MIGRATIONS: { version: number; sql: string[] }[] = [
   {
@@ -158,6 +159,15 @@ export const MIGRATIONS: { version: number; sql: string[] }[] = [
       `ALTER TABLE categories ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0`,
       `ALTER TABLE asset_types ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0`,
       `ALTER TABLE field_defs ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0`,
+    ],
+  },
+  {
+    version: 4,
+    sql: [
+      `ALTER TABLE attachments ADD COLUMN blob TEXT`,
+      `ALTER TABLE attachments ADD COLUMN thumb BLOB`,
+      `ALTER TABLE attachments ADD COLUMN deleted_at TEXT`,
+      `INSERT OR IGNORE INTO settings VALUES ('last_offsite_backup', 'null')`,
     ],
   },
 ];

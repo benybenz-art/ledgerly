@@ -7,6 +7,9 @@ export type Param = string | number | null | boolean;
 export interface Stmt { sql: string; params?: Param[] }
 
 export interface VaultStatus { exists: boolean; unlocked: boolean; folder: string }
+/** What a backup holds: `safe` of `total` vault files are in it (or in its Ledgerly-files folder). */
+export interface BackupResult { path: string; total: number; safe: number; copied: number }
+export interface FilesStatus { referenced: number; present: number; missing: string[]; bytes: number; db_bytes: number }
 
 export interface Backend {
   isDesktop: boolean;
@@ -21,11 +24,18 @@ export interface Backend {
   execute(sql: string, params?: Param[]): Promise<{ changes: number; last_id: number }>;
   script(sql: string): Promise<void>;
   batch(stmts: Stmt[]): Promise<number>;
-  attachmentPut(a: { id: string; asset_id: string | null; policy_id?: string | null; name: string; kind: string; mime: string; doc_date: string | null; data_b64: string }): Promise<void>;
+  attachmentPut(a: { id: string; asset_id: string | null; policy_id?: string | null; name: string; kind: string; mime: string; doc_date: string | null; data_b64: string; thumb_b64?: string | null }): Promise<void>;
   attachmentGet(id: string): Promise<string>;
+  /** Move attachments still inside the database into the photo vault (once; backs up first). */
+  filesMigrate(): Promise<{ moved: number; backup: string | null }>;
+  filesStatus(deep?: boolean): Promise<FilesStatus>;
+  /** Empty trash older than 30 days and remove unreferenced files. */
+  filesGc(): Promise<number>;
   /** Open a mailto: link in the person's mail app. */
   openMail(url: string): Promise<void>;
-  backupNow(folder?: string | null): Promise<string>;
+  backupNow(folder?: string | null): Promise<BackupResult>;
+  /** One .ledgerly file: everything (with photos and files) or the data only. */
+  backupSave(path: string, everything: boolean): Promise<BackupResult>;
   backupList(): Promise<{ path: string; size: number }[]>;
   backupRestore(path: string, password: string): Promise<void>;
   pickSavePath(defaultName: string, ext: string, label: string): Promise<string | null>;
@@ -62,10 +72,14 @@ async function tauriBackend(): Promise<Backend> {
     execute: (sql, params = []) => invoke("db_execute", { sql, params }),
     script: (sql) => invoke("db_exec_script", { sql }),
     batch: (statements) => invoke("db_batch", { statements: statements.map((s) => ({ sql: s.sql, params: s.params ?? [] })) }),
-    attachmentPut: (a) => invoke("attachment_put", { id: a.id, assetId: a.asset_id, policyId: a.policy_id ?? null, name: a.name, kind: a.kind, mime: a.mime, docDate: a.doc_date, dataB64: a.data_b64 }),
+    attachmentPut: (a) => invoke("attachment_put", { id: a.id, assetId: a.asset_id, policyId: a.policy_id ?? null, name: a.name, kind: a.kind, mime: a.mime, docDate: a.doc_date, dataB64: a.data_b64, thumbB64: a.thumb_b64 ?? null }),
     attachmentGet: (id) => invoke("attachment_get", { id }),
+    filesMigrate: () => invoke("files_migrate"),
+    filesStatus: (deep = false) => invoke("files_status", { deep }),
+    filesGc: () => invoke("files_gc"),
     openMail: (url) => invoke("open_mail", { url }),
     backupNow: (folder) => invoke("backup_now", { folder: folder ?? null }),
+    backupSave: (path, everything) => invoke("backup_save", { path, everything }),
     backupList: () => invoke("backup_list"),
     backupRestore: (path, password) => invoke("backup_restore", { path, password }),
     pickSavePath: async (defaultPath, ext, label) => (await dialog.save({ defaultPath, filters: [{ name: label, extensions: [ext] }] })) ?? null,
@@ -141,15 +155,25 @@ async function browserBackend(): Promise<Backend> {
     },
     attachmentPut: async (a) => {
       blobs.set(a.id, a.data_b64);
-      need().run("INSERT INTO attachments (id, asset_id, policy_id, name, kind, mime, size, doc_date, data, added_at) VALUES (?,?,?,?,?,?,?,?,NULL,datetime('now'))", [
-        a.id, a.asset_id, a.policy_id ?? null, a.name, a.kind, a.mime, Math.floor((a.data_b64.length * 3) / 4), a.doc_date,
+      need().run("INSERT INTO attachments (id, asset_id, policy_id, name, kind, mime, size, doc_date, data, blob, thumb, added_at) VALUES (?,?,?,?,?,?,?,?,NULL,?,?,datetime('now'))", [
+        a.id, a.asset_id, a.policy_id ?? null, a.name, a.kind, a.mime, b64decode(a.data_b64).length, a.doc_date, "mem-" + a.id, a.thumb_b64 ? b64decode(a.thumb_b64) : null,
       ]);
     },
     attachmentGet: async (id) => blobs.get(id) ?? "",
+    filesMigrate: async () => ({ moved: 0, backup: null }),
+    filesStatus: async () => {
+      const n = toRows(need().exec("SELECT count(DISTINCT blob) AS n FROM attachments WHERE blob IS NOT NULL"))[0]?.n ?? 0;
+      return { referenced: n, present: n, missing: [], bytes: [...blobs.values()].reduce((s, x) => s + Math.floor((x.length * 3) / 4), 0), db_bytes: 0 };
+    },
+    filesGc: async () => {
+      need().run("DELETE FROM attachments WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', '-30 days')");
+      return 0;
+    },
     openMail: async (url) => {
       window.location.href = url;
     },
-    backupNow: async () => "(browser preview: backups are made in the desktop app)",
+    backupNow: async () => ({ path: "(browser preview: backups are made in the desktop app)", total: 0, safe: 0, copied: 0 }),
+    backupSave: async (path) => ({ path, total: 0, safe: 0, copied: 0 }),
     backupList: async () => [],
     backupRestore: async () => {
       throw new Error("Restore works in the desktop app.");
