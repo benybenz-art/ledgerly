@@ -3,7 +3,7 @@ import { useApp } from "../lib/store";
 import { Icon } from "../components/Icon";
 import { Modal, MoneyInput, parseMoney, formatTyping } from "../components/ui";
 import { backend, friendlyError, type BackupResult, type FilesStatus } from "../lib/db";
-import { saveSetting, saveBatch, rateUpsert, ownerUpsert } from "../lib/repo";
+import { saveSetting, saveBatch, rateUpsert, ownerUpsert, ensureSchema } from "../lib/repo";
 import { CURRENCIES } from "../lib/currencies";
 import { fmtDate, fileSize, today, uid } from "../lib/format";
 import { exportWorkbook } from "../lib/excel";
@@ -310,7 +310,7 @@ function Backups() {
           <input className="input" type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Password" />
           {err && <div className="err">{err}</div>}
           <div className="modal-foot"><button className="pill" onClick={() => setRestore(null)}>Cancel</button>
-            <button className="btn" disabled={!pw} onClick={async () => { try { await (await backend()).backupRestore(restore, pw); await reload(); setRestore(null); setPw(""); toast("Backup restored"); refresh(); } catch (e) { setErr(friendlyError(e)); } }}>Restore</button></div>
+            <button className="btn" disabled={!pw} onClick={async () => { try { const b = await backend(); await b.backupRestore(restore, pw); await ensureSchema(); await b.filesMigrate().catch(() => null); await reload(); setRestore(null); setPw(""); toast("Backup restored"); refresh(); } catch (e) { setErr(friendlyError(e)); } }}>Restore</button></div>
         </Modal>
       )}
     </>
