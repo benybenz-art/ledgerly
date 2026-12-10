@@ -98,6 +98,7 @@ export function seedStatements(): Stmt[] {
 /**
  * Upgrades, in order. Each runs once, in one transaction, and records the new version.
  * v2: owners, insurance policies, reminders, loan payments; attachments can belong to a policy.
+ * v3: co-owners per asset; categories, types and extra fields can be hidden instead of deleted.
  */
 export const MIGRATIONS: { version: number; sql: string[] }[] = [
   {
@@ -146,6 +147,17 @@ export const MIGRATIONS: { version: number; sql: string[] }[] = [
       `INSERT OR IGNORE INTO settings VALUES ('assistant_email', 'null')`,
       `INSERT OR IGNORE INTO settings VALUES ('assistant_name', 'null')`,
       `INSERT OR IGNORE INTO settings VALUES ('password_changed_at', 'null')`,
+    ],
+  },
+  {
+    version: 3,
+    sql: [
+      `CREATE TABLE IF NOT EXISTS asset_coowners (
+        id TEXT PRIMARY KEY, asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+        name TEXT NOT NULL, share REAL NOT NULL, sort INTEGER NOT NULL DEFAULT 0)`,
+      `ALTER TABLE categories ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE asset_types ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE field_defs ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0`,
     ],
   },
 ];

@@ -1,9 +1,9 @@
 export interface Category {
   id: string; name: string; icon: string; color: string; sort: number; is_liability: number;
-  institution_label: string; account_label: string; doc_kinds: string[];
+  institution_label: string; account_label: string; doc_kinds: string[]; hidden?: number;
 }
-export interface AssetType { id: string; category_id: string; name: string; icon: string; sort: number }
-export interface FieldDef { id: string; category_id: string; label: string; kind: "text" | "number" | "date"; sort: number }
+export interface AssetType { id: string; category_id: string; name: string; icon: string; sort: number; hidden?: number }
+export interface FieldDef { id: string; category_id: string; label: string; kind: "text" | "number" | "date"; sort: number; hidden?: number }
 export interface Asset {
   id: string; code: string | null; name: string; category_id: string; type_id: string | null;
   institution: string | null; account_no: string | null; currency: string;
@@ -11,6 +11,7 @@ export interface Asset {
   notes: string | null;
   owner_id?: string | null; owner_share?: number | null;
 }
+export interface CoOwner { id: string; asset_id: string; name: string; share: number; sort: number }
 export interface Owner { id: string; name: string; kind: "personal" | "joint" | "company" | "other"; in_net_worth: number; sort: number }
 export interface Policy {
   id: string; insurer: string; policy_no: string | null; kind: string | null; coverage: number | null; currency: string;
@@ -53,5 +54,6 @@ export interface Data {
   reminders: Reminder[];
   reminderLog: ReminderLog[];
   loanPayments: Record<string, LoanPayment[]>; // asset -> sorted by date asc
+  coOwners: Record<string, CoOwner[]>; // asset -> sorted
   settings: Settings;
 }

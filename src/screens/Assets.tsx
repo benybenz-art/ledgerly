@@ -42,6 +42,9 @@ export default function Assets() {
   const inCur = cur && cur !== base ? cur : null;
   const native = (list: AssetValue[]) => list.reduce((s, v) => s + (v.amount ?? 0) * (isLiability(data, v.asset) ? -1 : 1), 0);
   const nativeTotal = native(filtered);
+  // "Your share" column: shown when any listed asset is part-owned. Reports and Overview count only this part.
+  const anyShared = filtered.some((v) => shareOf(v.asset) < 1);
+  const yours = (list: AssetValue[]) => list.reduce((s, v) => s + (v.base ?? 0) * shareOf(v.asset) * (isLiability(data, v.asset) ? -1 : 1), 0);
   const nClosed = data.assets.filter((a) => a.status === "closed").length;
 
   const doExport = async () => {
@@ -140,10 +143,10 @@ export default function Assets() {
       {view === "list" && groups.length > 0 && (
         <div className="card" style={{ padding: 0, overflow: "hidden" }}>
           <table className="tbl">
-            <thead><tr><th>Asset</th><th>Type</th><th>Institution / location</th><th>Acct no.</th><th className="num">Value</th><th className="num">In {base}</th><th className="num">vs last</th><th className="num">As of</th></tr></thead>
+            <thead><tr><th>Asset</th><th>Type</th><th>Institution / location</th><th>Acct no.</th><th className="num">Value</th><th className="num">In {base}</th>{anyShared && <th className="num" title="Only your part of each asset">Your share</th>}<th className="num">vs last</th><th className="num">As of</th></tr></thead>
             <tbody>
               {groups.map(({ c, items }) => [
-                <tr key={c.id} className="group"><td colSpan={inCur ? 4 : 5}><span style={{ display: "inline-flex", gap: 8, alignItems: "center" }}><Icon name={c.icon} size={15} color={c.color} />{c.name} <span className="mut" style={{ fontWeight: 400 }}>{items.length}</span></span></td>{inCur && <td className="num">{c.is_liability ? "−" : ""}{money(Math.abs(native(items)), inCur)}</td>}<td className="num">{c.is_liability ? "−" : ""}{money(items.reduce((s, v) => s + (v.base ?? 0), 0), base)}</td><td colSpan={2} /></tr>,
+                <tr key={c.id} className="group"><td colSpan={inCur ? 4 : 5}><span style={{ display: "inline-flex", gap: 8, alignItems: "center" }}><Icon name={c.icon} size={15} color={c.color} />{c.name} <span className="mut" style={{ fontWeight: 400 }}>{items.length}</span></span></td>{inCur && <td className="num">{c.is_liability ? "−" : ""}{money(Math.abs(native(items)), inCur)}</td>}<td className="num">{c.is_liability ? "−" : ""}{money(items.reduce((s, v) => s + (v.base ?? 0), 0), base)}</td>{anyShared && <td className="num">{c.is_liability ? "−" : ""}{money(Math.abs(yours(items)), base)}</td>}<td colSpan={2} /></tr>,
                 ...items.map((v) => {
                   const a = v.asset, ch = change(v);
                   return (
@@ -154,13 +157,14 @@ export default function Assets() {
                       <td className="mut">{maskAccount(a.account_no)}</td>
                       <td className="num" style={{ fontWeight: 600 }}>{statusText(v) ?? money(v.amount, a.currency)}</td>
                       <td className="num" style={{ color: "#4B5563" }}>{v.base != null ? money(v.base, base) : "—"}</td>
+                      {anyShared && <td className="num" style={{ color: shareOf(a) < 1 ? "#111827" : "#9CA3AF" }} title={shareOf(a) < 1 ? `${shareLabel(shareOf(a) * 100)} of ${v.base != null ? money(v.base, base) : "—"}` : "100% yours"}>{v.base != null ? money(v.base * shareOf(a), base) : "—"}</td>}
                       <td className="num">{ch != null ? <span className={ch >= 0 ? "up" : "dn"} style={{ fontWeight: 600 }}>{ch >= 0 ? "▲" : "▼"} {Math.abs(ch).toFixed(1)}%</span> : <span className="mut">—</span>}</td>
                       <td className="num" style={{ fontSize: 12.5, color: v.status === "carried" ? "#9CA3AF" : undefined }}>{v.valuedOn ? fmtDate(v.valuedOn, false) : "—"}{v.status === "carried" && <> <Icon name="clock" size={11} /></>}</td>
                     </tr>
                   );
                 }),
               ])}
-              <tr><td colSpan={inCur ? 4 : 5} style={{ fontWeight: 700, borderTop: "2px solid #E5E7EB" }}>Total · {filtered.length} shown</td>{inCur && <td className="num" style={{ fontWeight: 700, borderTop: "2px solid #E5E7EB" }}>{money(nativeTotal, inCur)}</td>}<td className="num" style={{ fontWeight: 700, borderTop: "2px solid #E5E7EB" }}>{money(total, base)}</td><td colSpan={2} style={{ borderTop: "2px solid #E5E7EB" }} /></tr>
+              <tr><td colSpan={inCur ? 4 : 5} style={{ fontWeight: 700, borderTop: "2px solid #E5E7EB" }}>Total · {filtered.length} shown</td>{inCur && <td className="num" style={{ fontWeight: 700, borderTop: "2px solid #E5E7EB" }}>{money(nativeTotal, inCur)}</td>}<td className="num" style={{ fontWeight: 700, borderTop: "2px solid #E5E7EB" }}>{money(total, base)}</td>{anyShared && <td className="num" style={{ fontWeight: 700, borderTop: "2px solid #E5E7EB" }}>{money(yours(filtered), base)}</td>}<td colSpan={2} style={{ borderTop: "2px solid #E5E7EB" }} /></tr>
             </tbody>
           </table>
         </div>

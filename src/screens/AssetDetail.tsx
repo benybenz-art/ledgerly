@@ -122,6 +122,8 @@ export default function AssetDetail({ id }: { id: string }) {
             {[
               ["ID", a.code],
               ["Owner", data.owners.length > 1 || shareOf(a) < 1 ? `${ownerOf(data, a)?.name ?? "Personal"}${shareOf(a) < 1 ? ` · ${shareLabel(shareOf(a) * 100)} share` : ""}` : null],
+              ["Co-owners", (data.coOwners[a.id] ?? []).length ? (data.coOwners[a.id] ?? []).map((c) => `${c.name} ${shareLabel(c.share)}`).join(" · ") : null],
+              ["Your share of value", shareOf(a) < 1 && v.amount != null ? `${money(v.amount * shareOf(a), a.currency)} (${shareLabel(shareOf(a) * 100)} of ${money(v.amount, a.currency)})` : null],
               ["Category", cat?.name],
               ["Type", typeOf(data, a)?.name],
               [cat?.institution_label ?? "Institution", a.institution],

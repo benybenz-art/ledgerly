@@ -24,7 +24,7 @@ async function migrate() {
 
 export async function loadAll(): Promise<Data> {
   const b = await backend();
-  const [cats, types, fields, assets, fvs, vals, rates, atts, sets, owners, pols, pas, rems, rlog, pays] = await Promise.all([
+  const [cats, types, fields, assets, fvs, vals, rates, atts, sets, owners, pols, pas, rems, rlog, pays, coown] = await Promise.all([
     b.query("SELECT * FROM categories ORDER BY sort, name"),
     b.query("SELECT * FROM asset_types ORDER BY sort, name"),
     b.query("SELECT * FROM field_defs ORDER BY sort, label"),
@@ -40,6 +40,7 @@ export async function loadAll(): Promise<Data> {
     b.query("SELECT * FROM reminders ORDER BY due_date"),
     b.query("SELECT * FROM reminder_log ORDER BY done_on DESC"),
     b.query("SELECT * FROM loan_payments ORDER BY date"),
+    b.query("SELECT * FROM asset_coowners ORDER BY sort, name"),
   ]);
   const settings: any = {};
   for (const s of sets) settings[s.key] = JSON.parse(s.value);
@@ -57,9 +58,11 @@ export async function loadAll(): Promise<Data> {
     reminders: rems as any,
     reminderLog: rlog as any,
     loanPayments: {},
+    coOwners: {},
     settings: settings as Settings,
   };
   for (const p of pays) (data.loanPayments[p.asset_id] ??= []).push(p as any);
+  for (const c of coown) (data.coOwners[c.asset_id] ??= []).push(c as any);
   for (const f of fvs) (data.fieldValues[f.asset_id] ??= {})[f.field_id] = f.value;
   for (const v of vals) (data.valuations[v.asset_id] ??= []).push(v as Valuation);
   for (const r of rates) (data.rates[r.currency] ??= []).push(r as any);
@@ -138,15 +141,12 @@ export async function saveBatch(stmts: Stmt[]) {
   return b.batch(stmts);
 }
 
-export async function nextCode(prefix: string): Promise<string> {
-  const b = await backend();
-  const rows = await b.query("SELECT code FROM assets WHERE code LIKE ?", [prefix + "%"]);
-  let max = 0;
-  for (const r of rows) {
-    const n = parseInt(String(r.code).slice(prefix.length), 10);
-    if (n > max) max = n;
-  }
-  return prefix + String(max + 1).padStart(3, "0");
+/** Replace an asset's co-owner list. */
+export function coOwnersStmts(assetId: string, list: { name: string; share: number }[]): Stmt[] {
+  return [
+    { sql: "DELETE FROM asset_coowners WHERE asset_id=?", params: [assetId] },
+    ...list.map((c, i) => ({ sql: "INSERT INTO asset_coowners (id, asset_id, name, share, sort) VALUES (?,?,?,?,?)", params: [uid(), assetId, c.name.trim(), c.share, i] as Param[] })),
+  ];
 }
 
 // ---------- owners ----------

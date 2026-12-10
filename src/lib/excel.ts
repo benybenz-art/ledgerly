@@ -5,7 +5,8 @@ import JSZip from "jszip";
 import type { Data, Asset } from "./types";
 import type { Stmt } from "./db";
 import { valueOf, totalsOn, isLiability, ownerOf } from "./valuation";
-import { assetUpsertStmts, valuationUpsert, rateUpsert } from "./repo";
+import { assetUpsertStmts, valuationUpsert, rateUpsert, coOwnersStmts } from "./repo";
+import { parseShare } from "./valuation";
 import { slug } from "./schema";
 import { uid } from "./format";
 
@@ -14,6 +15,7 @@ export interface PlanAsset {
   currency: string; notes: string; acquired_on: string | null; acquisition_cost: number | null;
   status?: "active" | "closed"; closed_on?: string | null; fields: Record<string, string>;
   owner?: string | null; owner_share?: number | null;
+  coowners?: { name: string; share: number }[];
 }
 export interface ImportPlan {
   source: "workbook" | "ledgerly";
@@ -277,6 +279,24 @@ function readWorkbook(wb: ExcelJS.Workbook): ImportPlan {
   return plan;
 }
 
+/** "Ana Santos 33.3333%; Ben 1/3" -> [{name, share}] (entries without a readable share are skipped). */
+export function parseCoOwners(text: string): { name: string; share: number }[] {
+  const out: { name: string; share: number }[] = [];
+  for (const part of text.split(";")) {
+    const m = /^(.*\S)\s+(\S+)$/.exec(part.trim());
+    if (!m) continue;
+    const share = parseShare(m[2]);
+    if (share == null || Number.isNaN(share)) continue;
+    out.push({ name: m[1].trim(), share });
+  }
+  return out;
+}
+
+export function coOwnersText(list: { name: string; share: number }[] | undefined): string | null {
+  if (!list?.length) return null;
+  return list.map((c) => `${c.name} ${Math.round(c.share * 10000) / 10000}%`).join("; ");
+}
+
 // ---------- a Ledgerly export ----------
 function readLedgerly(wb: ExcelJS.Workbook): ImportPlan {
   const plan = emptyPlan("ledgerly");
@@ -303,6 +323,7 @@ function readLedgerly(wb: ExcelJS.Workbook): ImportPlan {
       status: str(g("status")).toLowerCase() === "closed" ? "closed" : "active", closed_on: date(g("closed on")),
       fields: fixed,
       ...(m["owner"] ? { owner: str(g("owner")) || null, owner_share: num(g("ownership %")) } : {}),
+      ...(m["co-owners"] ? { coowners: parseCoOwners(str(g("co-owners"))) } : {}),
     });
   }
   const vs = sheet(wb, "Valuations")!;
@@ -408,6 +429,7 @@ export function planStatements(plan: ImportPlan, data: Data): { stmts: Stmt[]; a
     const fv: Record<string, string> = {};
     for (const [label, v] of Object.entries(p.fields)) fv[fieldFor(catId, label)] = v;
     stmts.push(...assetUpsertStmts(asset, fv));
+    if (p.coowners !== undefined) stmts.push(...coOwnersStmts(asset.id, p.coowners));
     idByCode.set(p.code.toLowerCase(), asset.id);
   }
   const batch = "import-" + uid().slice(0, 8);
@@ -480,7 +502,7 @@ export async function exportWorkbook(data: Data, asOf: string): Promise<Uint8Arr
     { header: "Asset ID", width: 10 }, { header: "Name", width: 34 }, { header: "Category", width: 18 }, { header: "Type", width: 20 },
     { header: "Institution / Location", width: 30 }, { header: "Account / Title Number", width: 22 }, { header: "Currency", width: 9 },
     { header: "Acquired On", width: 12 }, { header: "Acquisition Cost", width: 16 }, { header: "Status", width: 9 }, { header: "Closed On", width: 12 }, { header: "Notes", width: 30 },
-    { header: "Owner", width: 20 }, { header: "Ownership %", width: 12 },
+    { header: "Owner", width: 20 }, { header: "Ownership %", width: 12 }, { header: "Co-owners", width: 30 },
     ...labels.map((l) => ({ header: "Field: " + l, width: 16 })),
   ];
   head(as);
@@ -490,7 +512,7 @@ export async function exportWorkbook(data: Data, asOf: string): Promise<Uint8Arr
     for (const f of data.fields) if (f.category_id === a.category_id && fv[f.id] != null) byLabel[f.label] = fv[f.id];
     as.addRow([a.code, a.name, cat(a.category_id), typ(a.type_id), a.institution, a.account_no, a.currency,
       a.acquired_on ? new Date(a.acquired_on) : null, a.acquisition_cost, a.status, a.closed_on ? new Date(a.closed_on) : null, a.notes,
-      ownerOf(data, a)?.name ?? "Personal", a.owner_share ?? 100,
+      ownerOf(data, a)?.name ?? "Personal", a.owner_share ?? 100, coOwnersText(data.coOwners[a.id]),
       ...labels.map((l) => byLabel[l] ?? null)]);
   }
   as.getColumn(8).numFmt = "yyyy-mm-dd"; as.getColumn(11).numFmt = "yyyy-mm-dd"; as.getColumn(9).numFmt = money;

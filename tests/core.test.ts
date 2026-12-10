@@ -133,6 +133,14 @@ describe("phase 1: owners, reminders, loans", () => {
     const all = totalsOn(d, "2026-12-31", undefined, { allOwners: true });
     expect(all.byOwner.corp).toBe(9000);
 
+    // v3: co-owners are stored per asset; hidden flags exist.
+    const { coOwnersStmts } = await import("../src/lib/repo");
+    await saveBatch(coOwnersStmts("A2", [{ name: "Ana", share: 25 }, { name: "Ben", share: 25 }]));
+    d = await loadAll();
+    expect(d.coOwners.A2.map((c) => c.name)).toEqual(["Ana", "Ben"]);
+    expect(d.categories.every((c) => c.hidden === 0)).toBe(true);
+    expect(d.owners.map((o) => o.id)).toEqual(["me", "corp"]); // co-owners are not owners
+
     // Reminders: a monthly one lands in the assistant email; marking it done moves it a month.
     const r = { ...blankReminder({ title: "Car loan", amount: 15000, currency: "PHP", due_date: "2027-01-05", repeat: "monthly", for_assistant: 1 }) };
     await saveBatch([reminderSave(r), reminderSave({ ...blankReminder({ title: "Secret", due_date: "2027-01-20" }) })]);

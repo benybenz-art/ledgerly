@@ -4,7 +4,8 @@ import { Modal, MoneyInput, parseMoney, toTyping } from "../components/ui";
 import { Icon } from "../components/Icon";
 import type { Asset } from "../lib/types";
 import { CURRENCIES } from "../lib/currencies";
-import { saveAsset, saveValuation, nextCode, saveBatch } from "../lib/repo";
+import { saveAsset, saveValuation, saveBatch, coOwnersStmts } from "../lib/repo";
+import { suggestCodes, completePrefix, findDuplicate, nextInGroup, compareCodes } from "../lib/codes";
 import { uid, today } from "../lib/format";
 import { friendlyError } from "../lib/db";
 import { slug } from "../lib/schema";
@@ -26,7 +27,31 @@ export default function AssetForm({ asset, onClose, onSaved }: { asset?: Asset; 
   const [cost, setCost] = useState(toTyping(asset?.acquisition_cost));
   const initialShare = asset?.owner_share != null && asset.owner_share < 100 ? String(Math.round(asset.owner_share * 10000) / 10000) : "";
   const [shareText, setShareText] = useState(initialShare);
+  // Co-owners: other people's shares. Your share is whatever is left, so the total is always 100%.
+  type CoRow = { name: string; text: string; orig?: number; origText?: string };
+  const [coRows, setCoRows] = useState<CoRow[]>(() =>
+    (asset ? data.coOwners[asset.id] ?? [] : []).map((c) => {
+      const t = String(Math.round(c.share * 10000) / 10000);
+      return { name: c.name, text: t, orig: c.share, origText: t };
+    }),
+  );
+  const coParsed = coRows.map((r) => (r.origText != null && r.text === r.origText ? r.orig! : parseShare(r.text)));
+  const coActive = coRows.filter((r) => r.name.trim() || r.text.trim());
+  const coSum = coParsed.reduce<number>((s, v, i) => s + (coRows[i].name.trim() || coRows[i].text.trim() ? (v != null && !Number.isNaN(v) ? v : 0) : 0), 0);
+  const coYours = 100 - coSum;
+  const coError = (() => {
+    for (let i = 0; i < coRows.length; i++) {
+      const r = coRows[i];
+      if (!r.name.trim() && !r.text.trim()) continue;
+      if (!r.name.trim()) return "Each co-owner needs a name.";
+      if (coParsed[i] == null || Number.isNaN(coParsed[i])) return `${r.name.trim()}: type a percent like 33.33 or a fraction like 1/3.`;
+    }
+    if (coActive.length && coYours <= 0.00001) return "The co-owners' shares add up to 100% or more. Your share must be more than 0.";
+    return "";
+  })();
   const [newType, setNewType] = useState<string | null>(null);
+  const [codeText, setCodeText] = useState(asset?.code ?? "");
+  const [codeTouched, setCodeTouched] = useState(!!asset);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const cat = data.categories.find((c) => c.id === a.category_id);
@@ -38,11 +63,30 @@ export default function AssetForm({ asset, onClose, onSaved }: { asset?: Asset; 
     return [...used];
   }, [data]);
 
+  // ---- ID: continue the owner's own pattern ----
+  const allCodes = useMemo(() => data.assets.map((x) => x.code).filter((c): c is string => !!c), [data]);
+  const catCodes = useMemo(() => data.assets.filter((x) => x.category_id === a.category_id && x.id !== a.id && x.code).map((x) => x.code!), [data, a.category_id, a.id]);
+  const codeSuggestions = useMemo(() => {
+    // Base: the latest asset at the same institution in this category, else the latest in the category.
+    const inst = (a.institution ?? "").trim().toLowerCase();
+    const sameInst = inst ? data.assets.filter((x) => x.category_id === a.category_id && x.id !== a.id && x.code && (x.institution ?? "").trim().toLowerCase() === inst).map((x) => x.code!).sort(compareCodes) : [];
+    const base = sameInst[sameInst.length - 1] ?? null;
+    const s = suggestCodes(catCodes, allCodes, base);
+    if (base) s[0] = { ...s[0], label: `Next at ${a.institution!.trim()}` };
+    if (!s.length) s.push({ code: nextInGroup(allCodes, PREFIX[a.category_id] ?? (cat?.name[0] ?? "X").toUpperCase(), "", 3), label: "Suggested" });
+    return s;
+  }, [catCodes, allCodes, a.institution, a.category_id, a.id, data, cat]);
+  const shownCode = codeTouched ? codeText : codeSuggestions[0]?.code ?? "";
+  const dup = findDuplicate(shownCode, data.assets, a.id);
+  const prefixDone = codeTouched ? completePrefix(codeText, catCodes, allCodes) : null;
+
   const save = async () => {
     setError("");
     if (!a.name.trim()) return setError("Give it a name.");
+    if (dup) return setError(`The ID ${shownCode.trim()} is already used by ${dup.name}. Pick another ID.`);
     // Keep the stored share exact (1/3 stays 33.333…%) unless the box was changed.
-    const share = shareText === initialShare ? a.owner_share ?? null : parseShare(shareText);
+    if (coError) return setError(coError);
+    const share = coActive.length ? coYours : shareText === initialShare ? a.owner_share ?? null : parseShare(shareText);
     if (share != null && Number.isNaN(share)) return setError("Ownership share: type a percent like 33.33 or a fraction like 1/3.");
     setBusy(true);
     try {
@@ -51,11 +95,12 @@ export default function AssetForm({ asset, onClose, onSaved }: { asset?: Asset; 
         typeId = "t-" + slug(newType) + "-" + uid().slice(0, 4);
         await saveBatch([{ sql: "INSERT INTO asset_types (id, category_id, name, icon, sort) VALUES (?,?,?,?,?)", params: [typeId, a.category_id, newType.trim(), cat?.icon ?? "grid", 60] }]);
       }
-      const code = a.code || (await nextCode(PREFIX[a.category_id] ?? (cat?.name[0] ?? "X").toUpperCase()));
-      const final: Asset = { ...a, code, type_id: typeId, name: a.name.trim(), acquisition_cost: parseMoney(cost), owner_share: share == null || share >= 100 ? null : share };
+      const code = shownCode.trim() || null;
+      const final: Asset = { ...a, code, type_id: typeId, name: a.name.trim(), acquisition_cost: parseMoney(cost), owner_share: share == null || share >= 99.99999 ? null : share };
       const fvs: Record<string, string> = {};
       for (const f of fields) fvs[f.id] = fv[f.id] ?? "";
       await saveAsset(final, fvs);
+      await saveBatch(coOwnersStmts(final.id, coRows.flatMap((r, i) => (r.name.trim() ? [{ name: r.name, share: coParsed[i] as number }] : []))));
       const v = parseMoney(firstValue);
       if (!asset && v != null) await saveValuation(final.id, firstDate, v, null);
       await reload();
@@ -82,6 +127,23 @@ export default function AssetForm({ asset, onClose, onSaved }: { asset?: Asset; 
       )}
       <div className="form-grid">
         <div className="field" style={{ gridColumn: "1 / -1" }}><label>Name</label><input className="input" autoFocus value={a.name} onChange={(e) => set("name", e.target.value)} placeholder={cat?.id === "property" ? "e.g. Family home in Tagaytay" : "e.g. BPI Savings"} /></div>
+        <div className="field" style={{ gridColumn: "1 / -1" }}>
+          <label>ID</label>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <input className="input" style={{ maxWidth: 200, fontFamily: "var(--mono, monospace)" }} value={shownCode} aria-invalid={!!dup}
+              onChange={(e) => { setCodeTouched(true); setCodeText(e.target.value); }} placeholder="e.g. BANK-08-01" />
+            {codeSuggestions.filter((s) => s.code !== shownCode).map((s) => (
+              <button key={s.code} type="button" className="pill" title={s.label} onClick={() => { setCodeTouched(true); setCodeText(s.code); }}>
+                {s.label}: <b>{s.code}</b>
+              </button>
+            ))}
+            {prefixDone && prefixDone !== shownCode && (
+              <button type="button" className="pill" onClick={() => setCodeText(prefixDone)}>Use <b>{prefixDone}</b></button>
+            )}
+          </div>
+          {dup ? <span className="err" style={{ fontSize: 12 }}>Already used by {dup.name}. Each asset needs its own ID.</span>
+            : <span className="mut" style={{ fontSize: 12 }}>{asset ? "You can change the ID. Values and files stay with the asset." : "Continues your numbering. Type your own if you like, or just the letters (like CEB) to get the next number."}</span>}
+        </div>
         <div className="field">
           <label>Type</label>
           {newType == null ? (
@@ -111,12 +173,40 @@ export default function AssetForm({ asset, onClose, onSaved }: { asset?: Asset; 
           </select>
           {data.owners.length < 2 && <span className="mut" style={{ fontSize: 12 }}>Add Joint or a corporation in Settings → Owners.</span>}
         </div>
-        <div className="field"><label>Ownership share</label>
-          <input className="input" inputMode="decimal" placeholder="100%" value={shareText} onChange={(e) => setShareText(e.target.value)} />
-          {shareText.trim() && !Number.isNaN(parseShare(shareText)) && parseShare(shareText) != null
+        <div className="field"><label>Your share</label>
+          {coActive.length ? (
+            <div className="input" style={{ background: "var(--soft, #F4F4F5)" }}>{coError ? "—" : shareLabel(coYours)}</div>
+          ) : (
+            <input className="input" inputMode="decimal" placeholder="100%" value={shareText} onChange={(e) => setShareText(e.target.value)} />
+          )}
+          {coActive.length ? <span className="mut" style={{ fontSize: 12 }}>100% minus the co-owners below.</span>
+            : shareText.trim() && !Number.isNaN(parseShare(shareText)) && parseShare(shareText) != null
             ? <span className="mut" style={{ fontSize: 12 }}>Your share: {shareLabel(parseShare(shareText)!)}. Totals count only this part.</span>
             : shareText.trim() ? <span className="err" style={{ fontSize: 12 }}>Type a percent like 33.33 or a fraction like 1/3.</span>
             : <span className="mut" style={{ fontSize: 12 }}>A percent (50) or a fraction (1/3). Totals count only your share.</span>}
+        </div>
+        <div className="field" style={{ gridColumn: "1 / -1" }}>
+          <label>Co-owners (optional)</label>
+          {coRows.map((r, i) => (
+            <div key={i} style={{ display: "flex", gap: 8, marginBottom: 6 }}>
+              <input className="input" placeholder="Name, e.g. Ana Santos" value={r.name} onChange={(e) => setCoRows((rs) => rs.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
+              <input className="input" style={{ maxWidth: 130 }} inputMode="decimal" placeholder="Share, e.g. 1/3" value={r.text} onChange={(e) => setCoRows((rs) => rs.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))} />
+              <button type="button" className="pill" title="Remove co-owner" onClick={() => setCoRows((rs) => rs.filter((_, j) => j !== i))}><Icon name="x" size={12} /></button>
+            </div>
+          ))}
+          <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+            <button type="button" className="pill" onClick={() => {
+              if (!coRows.length && shareText.trim() && parseShare(shareText) != null && !Number.isNaN(parseShare(shareText))) {
+                // Turning a plain share into a list: offer the rest to the first co-owner.
+                const rest = 100 - (parseShare(shareText) as number);
+                setCoRows([{ name: "", text: String(Math.round(rest * 10000) / 10000) }]);
+              } else setCoRows((rs) => [...rs, { name: "", text: "" }]);
+            }}>+ Add co-owner</button>
+            {coActive.length > 0 && (coError
+              ? <span className="err" style={{ fontSize: 12 }}>{coError}</span>
+              : <span className="mut" style={{ fontSize: 12 }}>You {shareLabel(coYours)} {coRows.map((r, i) => r.name.trim() ? ` + ${r.name.trim()} ${shareLabel(coParsed[i] as number)}` : "").join("")} = 100%. Reports count only your share.</span>)}
+            {!coActive.length && <span className="mut" style={{ fontSize: 12 }}>For records only. Co-owners are not added to Settings → Owners.</span>}
+          </div>
         </div>
         <div className="field"><label>Acquired on (optional)</label><input className="input" type="date" value={a.acquired_on ?? ""} onChange={(e) => set("acquired_on", e.target.value)} /></div>
         <div className="field"><label>{cat?.is_liability ? "Original amount (optional)" : "Purchase price (optional)"}</label><MoneyInput value={cost} onChange={setCost} currency={a.currency} /></div>
