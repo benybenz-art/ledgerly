@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useApp } from "../lib/store";
 import { valueOf, isLiability, ownerOf, shareOf, shareLabel, type AssetValue } from "../lib/valuation";
-import { money, fmtDate, maskAccount } from "../lib/format";
+import { money, fmtDate, maskAccount, today } from "../lib/format";
+import { missingDocs } from "../lib/docs";
 import { matches } from "../lib/search";
 import { Icon } from "../components/Icon";
 import { Sparkline } from "../components/Charts";
@@ -22,14 +23,20 @@ export default function Assets() {
   const [cur, setCur] = useState<string | null>(null);
   const [owner, setOwner] = useState<string | null>(null);
   const [showClosed, setShowClosed] = useState(false);
+  // "Missing documents" filter; Overview's card turns it on.
+  const [missingOnly, setMissingOnly] = useState(() => { const v = sessionStorage.getItem("assetsMissing") === "1"; sessionStorage.removeItem("assetsMissing"); return v; });
   const [sort, setSort] = useState<"value" | "name" | "updated">("value");
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
   const changeView = (v: View) => { setView(v); localStorage.setItem("assetsView", v); };
 
   const values = useMemo(() => data.assets.map((a) => valueOf(data, a, asOf)), [data, asOf]);
+  const missing = useMemo(() => { const now = today(); return new Map(data.assets.map((a) => [a.id, missingDocs(data, a, now)])); }, [data]);
+  const nMissing = (id: string) => missing.get(id)?.length ?? 0;
+  const missingTag = (id: string) => nMissing(id) ? <span className="tag-missing" title={"Missing: " + missing.get(id)!.map((m) => m.label).join(", ")}>{nMissing(id)} missing</span> : null;
+  const nAssetsMissing = data.assets.filter((a) => nMissing(a.id)).length;
   const filtered = values.filter(({ asset: a }) =>
-    (showClosed || a.status !== "closed") && (!cat || a.category_id === cat) && (!cur || a.currency === cur) && (!owner || (a.owner_id || "me") === owner) &&
+    (showClosed || a.status !== "closed") && (!missingOnly || nMissing(a.id) > 0) && (!cat || a.category_id === cat) && (!cur || a.currency === cur) && (!owner || (a.owner_id || "me") === owner) &&
     matches(q, [a.name, a.code, a.institution, a.account_no, typeOf(data, a)?.name, catOf(data, a)?.name, a.notes, ownerOf(data, a)?.name]),
   );
   const sorter = (x: AssetValue, y: AssetValue) =>
@@ -50,8 +57,8 @@ export default function Assets() {
   const tabCats = data.categories.filter((c) => !c.hidden || data.assets.some((a) => a.category_id === c.id));
   const catNow = cat ? data.categories.find((c) => c.id === cat) ?? null : null;
   const countIn = (id: string | null, all = false) => data.assets.filter((a) => (!id || a.category_id === id) && (all || showClosed || a.status !== "closed")).length;
-  const nActive = (owner ? 1 : 0) + (cur ? 1 : 0) + (showClosed ? 1 : 0);
-  const hasFilterMenu = multiOwner || currencies.length > 1 || nClosed > 0;
+  const nActive = (owner ? 1 : 0) + (cur ? 1 : 0) + (showClosed ? 1 : 0) + (missingOnly ? 1 : 0);
+  const hasFilterMenu = multiOwner || currencies.length > 1 || nClosed > 0 || nAssetsMissing > 0 || missingOnly;
 
   const doExport = async () => {
     const bytes = await exportWorkbook(data, asOf);
@@ -103,11 +110,13 @@ export default function Assets() {
               <option value="">All currencies</option>
               {currencies.map((c) => <option key={c} value={c}>{c}</option>)}
             </select></label>}
+          {(nAssetsMissing > 0 || missingOnly) && <label className="fm-check"><input type="checkbox" checked={missingOnly} onChange={(e) => setMissingOnly(e.target.checked)} /> Missing documents only ({nAssetsMissing})</label>}
           {nClosed > 0 && <label className="fm-check"><input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} /> Show sold/closed ({nClosed})</label>}
-          {nActive > 0 && <button className="btn ghost" style={{ alignSelf: "flex-start" }} onClick={() => { setOwner(null); setCur(null); setShowClosed(false); }}>Clear filters</button>}
+          {nActive > 0 && <button className="btn ghost" style={{ alignSelf: "flex-start" }} onClick={() => { setOwner(null); setCur(null); setShowClosed(false); setMissingOnly(false); }}>Clear filters</button>}
         </FilterMenu>}
         {owner && <button className="filter sm on" onClick={() => setOwner(null)} title="Remove filter">{data.owners.find((o) => o.id === owner)?.name} <Icon name="x" size={12} color="#fff" /></button>}
         {cur && <button className="filter sm on" onClick={() => setCur(null)} title="Remove filter">{cur} <Icon name="x" size={12} color="#fff" /></button>}
+        {missingOnly && <button className="filter sm on" onClick={() => setMissingOnly(false)} title="Remove filter">Missing documents <Icon name="x" size={12} color="#fff" /></button>}
         {showClosed && <button className="filter sm on" onClick={() => setShowClosed(false)} title="Remove filter">Incl. sold/closed <Icon name="x" size={12} color="#fff" /></button>}
         <div className="sp" />
         <select className="pill" value={sort} onChange={(e) => setSort(e.target.value as any)} style={{ padding: "7px 10px" }} aria-label="Sort">
@@ -161,9 +170,10 @@ export default function Assets() {
                     </div>
                     <Sparkline values={hist(a.id)} width={70} height={28} />
                   </div>
-                  <div style={{ marginTop: 8 }}>
+                  <div style={{ marginTop: 8, display: "flex", gap: 6, alignItems: "center", justifyContent: "space-between" }}>
                     {v.status === "carried" ? <span className="chip g" style={{ fontWeight: 500, fontSize: 11.5 }}><Icon name="clock" size={12} /> carried from {fmtDate(v.valuedOn, false)}</span>
                       : v.valuedOn ? <span className="mut" style={{ fontSize: 12 }}>Updated {fmtDate(v.valuedOn, false)}</span> : <span className="mut" style={{ fontSize: 12 }}>&nbsp;</span>}
+                    {missingTag(a.id)}
                   </div>
                 </div>
               );
@@ -183,7 +193,7 @@ export default function Assets() {
                   const a = v.asset, ch = change(v);
                   return (
                     <tr key={a.id} className="rowlink" data-nav tabIndex={0} onClick={() => go({ name: "asset", id: a.id })}>
-                      <td><span style={{ display: "flex", gap: 10, alignItems: "center", minWidth: 0 }}><AssetIcon data={data} asset={a} size={26} /><b style={{ fontWeight: 600 }}>{a.name}</b>{a.currency !== base && <span className="chip blue" style={{ fontSize: 10.5, padding: "2px 6px" }}>{a.currency}</span>}{a.status === "closed" && <span className="chip g" style={{ fontSize: 10.5 }}>Closed</span>}{multiOwner && (a.owner_id || "me") !== "me" && <span className="chip g" style={{ fontSize: 10.5, padding: "2px 6px" }}>{ownerOf(data, a)?.name}</span>}{shareOf(a) < 1 && <span className="chip g" style={{ fontSize: 10.5, padding: "2px 6px" }}>{shareLabel(shareOf(a) * 100)}</span>}</span></td>
+                      <td><span style={{ display: "flex", gap: 10, alignItems: "center", minWidth: 0 }}><AssetIcon data={data} asset={a} size={26} /><b style={{ fontWeight: 600 }}>{a.name}</b>{missingTag(a.id)}{a.currency !== base && <span className="chip blue" style={{ fontSize: 10.5, padding: "2px 6px" }}>{a.currency}</span>}{a.status === "closed" && <span className="chip g" style={{ fontSize: 10.5 }}>Closed</span>}{multiOwner && (a.owner_id || "me") !== "me" && <span className="chip g" style={{ fontSize: 10.5, padding: "2px 6px" }}>{ownerOf(data, a)?.name}</span>}{shareOf(a) < 1 && <span className="chip g" style={{ fontSize: 10.5, padding: "2px 6px" }}>{shareLabel(shareOf(a) * 100)}</span>}</span></td>
                       <td style={{ color: "#4B5563" }}>{typeOf(data, a)?.name}</td>
                       <td style={{ color: "#4B5563", maxWidth: 220 }} className="ellipsis">{a.institution}</td>
                       <td className="mut">{maskAccount(a.account_no)}</td>

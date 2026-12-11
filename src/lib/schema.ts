@@ -98,6 +98,7 @@ export function seedStatements(): Stmt[] {
 /**
  * Upgrades, in order. Each runs once, in one transaction, and records the new version.
  * v2: owners, insurance policies, reminders, loan payments; attachments can belong to a policy.
+ * v5: needed documents (categories.doc_rules, assets.doc_skip).
  * v3: co-owners per asset; categories, types and extra fields can be hidden instead of deleted.
  * v4: photo vault: attachments point to an encrypted file (blob), keep a small preview, and go to a 30-day trash.
  */
@@ -168,6 +169,14 @@ export const MIGRATIONS: { version: number; sql: string[] }[] = [
       `ALTER TABLE attachments ADD COLUMN thumb BLOB`,
       `ALTER TABLE attachments ADD COLUMN deleted_at TEXT`,
       `INSERT OR IGNORE INTO settings VALUES ('last_offsite_backup', 'null')`,
+    ],
+  },
+  {
+    version: 5,
+    sql: [
+      // Needed documents per category (NULL = Ledgerly's defaults, see lib/docs.ts) and per-asset "not needed".
+      `ALTER TABLE categories ADD COLUMN doc_rules TEXT`,
+      `ALTER TABLE assets ADD COLUMN doc_skip TEXT`,
     ],
   },
 ];

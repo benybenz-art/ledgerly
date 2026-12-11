@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useApp } from "../lib/store";
-import { fmtDate, uid, fileSize } from "../lib/format";
+import { fmtDate, uid, fileSize, today } from "../lib/format";
+import { docNeeds, skipsOf, type DocNeed } from "../lib/docs";
 import { Icon } from "./Icon";
 import { Modal } from "./ui";
 import { backend, b64encode, b64decode, friendlyError } from "../lib/db";
@@ -13,7 +14,7 @@ import { openCapture, sendCaptureHere, useCaptureStatus, combineAttachments } fr
 
 const MAX_FILE = 25 * 1024 * 1024;
 
-export function Files({ assetId, policyId, kinds, title = "Files", inbox }: { assetId?: string; policyId?: string; kinds: string[]; title?: string; inbox?: boolean }) {
+export function Files({ assetId, policyId, kinds: baseKinds, title = "Files", inbox }: { assetId?: string; policyId?: string; kinds: string[]; title?: string; inbox?: boolean }) {
   const { data, reload, toast } = useApp();
   const files = data.attachments.filter((f) => (inbox ? !f.asset_id && !f.policy_id : assetId ? f.asset_id === assetId : f.policy_id === policyId));
   const [filing, setFiling] = useState<AttachmentMeta | null>(null);
@@ -21,7 +22,7 @@ export function Files({ assetId, policyId, kinds, title = "Files", inbox }: { as
   const [over, setOver] = useState(false);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<File[] | null>(null);
-  const [kind, setKind] = useState(kinds[0] ?? "Other");
+  const [kind, setKind] = useState(baseKinds[0] ?? "Other");
   const [docDate, setDocDate] = useState("");
   const [open, setOpen] = useState<AttachmentMeta | null>(null);
   const [selecting, setSelecting] = useState(false);
@@ -29,6 +30,17 @@ export function Files({ assetId, policyId, kinds, title = "Files", inbox }: { as
   const [combining, setCombining] = useState(false);
   const cap = useCaptureStatus();
   const asset = assetId ? data.assets.find((a) => a.id === assetId) : null;
+  // Needed documents for this asset (Settings → Categories → Documents).
+  const needs = asset ? docNeeds(data, asset, today()) : [];
+  const kinds = [...new Set([...baseKinds, ...needs.map((n) => n.rule.kind)])];
+  const [want, setWant] = useState<DocNeed | null>(null);
+  const setSkip = async (kind: string, on: boolean) => {
+    if (!asset) return;
+    const list = skipsOf(asset).filter((k) => k.toLowerCase() !== kind.toLowerCase());
+    await saveBatch([{ sql: "UPDATE assets SET doc_skip=? WHERE id=?", params: [JSON.stringify(on ? [...list, kind] : list), asset.id] }]);
+    await reload();
+    toast(on ? `${kind}: not needed for ${asset.name}` : `${kind} is needed again`);
+  };
   const capHere = !!cap?.active && cap.target?.asset_id === assetId;
   const isImage = (f: AttachmentMeta) => (f.mime ?? "").startsWith("image/");
   const [keepOriginal, setKeepOriginal] = useState(() => localStorage.getItem("keepOriginal") === "1");
@@ -84,6 +96,15 @@ export function Files({ assetId, policyId, kinds, title = "Files", inbox }: { as
           : <button className="btn ghost" onClick={() => openCapture({ assetId: asset.id, label: asset.name })}><Icon name="camera" size={14} /> {capHere ? "iPhone connected" : "Add from iPhone"}</button>)}
         {!selecting && <button className="btn ghost" onClick={async () => { const fs = await pickFile("image/*,application/pdf,.pdf,.jpg,.jpeg,.png,.heic", true); if (fs.length) setPending(fs); }}><Icon name="plus" size={14} /> Add file</button>}
       </div>
+      {needs.length > 0 && !selecting && (
+        <div className="needs">
+          {needs.map((n) => n.have.length
+            ? <button key={n.label} className="need ok" title={`${n.have.length} file${n.have.length > 1 ? "s" : ""}`} onClick={() => setFilter(n.rule.kind)}><Icon name="check" size={13} /> {n.label}</button>
+            : n.skipped
+              ? <span key={n.label} className="need skip">{n.label} · not needed <button className="link" onClick={() => setSkip(n.rule.kind, false)}>Undo</button></span>
+              : <button key={n.label} className="need miss" onClick={() => setWant(n)}><Icon name="plus" size={13} /> {n.label} <span>missing</span></button>)}
+        </div>
+      )}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(118px, 1fr))", gap: 12, marginTop: 14 }}>
         {shown.filter((f) => !selecting || isImage(f)).map((f) => (
           <Tile key={f.id} f={f} order={selecting ? sel.indexOf(f.id) + 1 : 0} selecting={selecting}
@@ -97,7 +118,7 @@ export function Files({ assetId, policyId, kinds, title = "Files", inbox }: { as
           <span><b style={{ color: "#374151" }}>Add file</b><br />drop a photo or PDF</span>
         </div>
       </div>
-      {kinds.length > 0 && !files.length && <div className="mut" style={{ fontSize: 12.5, marginTop: 10 }}>Suggested: {kinds.filter((k) => k !== "Other").join(", ")}.</div>}
+      {kinds.length > 0 && !files.length && !needs.length && <div className="mut" style={{ fontSize: 12.5, marginTop: 10 }}>Suggested: {kinds.filter((k) => k !== "Other").join(", ")}.</div>}
       <div className="mut" style={{ fontSize: 12, marginTop: 10, display: "flex", gap: 6, alignItems: "center" }}><Icon name="lock" size={13} /> Files are encrypted in your Ledgerly vault on this computer and never uploaded.</div>
 
       {pending && (
@@ -122,8 +143,19 @@ export function Files({ assetId, policyId, kinds, title = "Files", inbox }: { as
           setCombining(false); setSelecting(false); setSel([]);
         } catch (e) { toast(friendlyError(e), "error"); }
       }} />}
+      {want && asset && <NeedDialog need={want} files={files} assetName={asset.name}
+        onClose={() => setWant(null)}
+        onPick={async () => { const fs = await pickFile("image/*,application/pdf,.pdf,.jpg,.jpeg,.png,.heic", true); if (fs.length) { setKind(want.rule.kind); setDocDate(want.year && want.year !== new Date().getFullYear() ? `${want.year}-12-31` : ""); setPending(fs); setWant(null); } }}
+        onPhone={async () => { setWant(null); if (cap?.active && !capHere) { try { await sendCaptureHere({ assetId: asset.id, label: asset.name }); toast(`iPhone photos now go to ${asset.name}. Then click the photo and choose “${want.rule.kind}”.`); } catch (e) { toast(friendlyError(e), "error"); } } else openCapture({ assetId: asset.id, label: asset.name }); }}
+        onMark={async (f) => {
+          const y = want.year, fy = Number((f.doc_date || f.added_at || "").slice(0, 4));
+          const date = y && fy !== y ? `${y}-${String(want.rule.month ?? 1).padStart(2, "0")}-01` : f.doc_date;
+          await saveBatch([{ sql: "UPDATE attachments SET kind=?, doc_date=? WHERE id=?", params: [want.rule.kind, date, f.id] }]);
+          await reload(); toast(`${f.name} is now labelled “${want.rule.kind}”`); setWant(null);
+        }}
+        onSkip={async () => { await setSkip(want.rule.kind, true); setWant(null); }} />}
       {filing && <FileItDialog f={filing} onClose={() => setFiling(null)} />}
-      {open && <Viewer f={open} onFile={inbox ? () => { setFiling(open); setOpen(null); } : undefined} onClose={() => setOpen(null)} onDeleted={async () => { await (await backend()).execute("UPDATE attachments SET deleted_at=datetime('now') WHERE id=?", [open.id]); await reload(); setOpen(null); toast("Moved to the trash. You can restore it for 30 days in Settings → Backups & files."); }} />}
+      {open && <Viewer f={open} kinds={kinds} onRelabel={async (k) => { await saveBatch([{ sql: "UPDATE attachments SET kind=? WHERE id=?", params: [k, open.id] }]); await reload(); setOpen({ ...open, kind: k }); toast(`Labelled “${k}”`); }} onFile={inbox ? () => { setFiling(open); setOpen(null); } : undefined} onClose={() => setOpen(null)} onDeleted={async () => { await (await backend()).execute("UPDATE attachments SET deleted_at=datetime('now') WHERE id=?", [open.id]); await reload(); setOpen(null); toast("Moved to the trash. You can restore it for 30 days in Settings → Backups & files."); }} />}
     </div>
   );
 }
@@ -199,7 +231,7 @@ function Tile({ f, onClick, selecting, order = 0 }: { f: AttachmentMeta; onClick
   );
 }
 
-function Viewer({ f, onClose, onDeleted, onFile }: { f: AttachmentMeta; onClose: () => void; onDeleted: () => void; onFile?: () => void }) {
+function Viewer({ f, onClose, onDeleted, onFile, kinds, onRelabel }: { f: AttachmentMeta; onClose: () => void; onDeleted: () => void; onFile?: () => void; kinds?: string[]; onRelabel?: (k: string) => void }) {
   const url = useBlobUrl(f, true);
   const [sure, setSure] = useState(false);
   const isImg = (f.mime ?? "").startsWith("image/");
@@ -212,7 +244,13 @@ function Viewer({ f, onClose, onDeleted, onFile }: { f: AttachmentMeta; onClose:
   const meta = useMemo(() => [f.kind, f.doc_date ? fmtDate(f.doc_date) : null, fileSize(f.size)].filter(Boolean).join(" · "), [f]);
   return (
     <Modal title={f.name} onClose={onClose} wide>
-      <div className="mut" style={{ marginTop: -8 }}>{meta}</div>
+      <div style={{ marginTop: -8, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+        <span className="mut">{meta}</span>
+        {onRelabel && kinds && kinds.length > 0 && <label className="mut" style={{ marginLeft: "auto", fontSize: 13, display: "flex", gap: 6, alignItems: "center" }}>What is it?
+          <select className="pill" style={{ padding: "5px 8px" }} value={f.kind} onChange={(e) => onRelabel(e.target.value)}>
+            {[...new Set([...kinds, "Photo", "PDF", "Other", f.kind])].map((k) => <option key={k} value={k}>{k}</option>)}
+          </select></label>}
+      </div>
       <div style={{ background: "#F3F4F6", borderRadius: 12, minHeight: 300, display: "grid", placeItems: "center", overflow: "hidden" }}>
         {!url && <span className="mut">Decrypting…</span>}
         {url && isImg && <img src={url} alt={f.name} style={{ maxWidth: "100%", maxHeight: "65vh" }} />}
@@ -280,6 +318,33 @@ function FileItDialog({ f, onClose }: { f: AttachmentMeta; onClose: () => void }
       )}
       <div className="modal-foot"><button className="pill" onClick={onClose}>Cancel</button>
         <button className="btn" disabled={!a} onClick={async () => { await saveBatch([{ sql: "UPDATE attachments SET asset_id=?, kind=? WHERE id=?", params: [a!.id, kind, f.id] }]); await reload(); toast(`Moved to ${a!.name}`); onClose(); }}>Move here</button></div>
+    </Modal>
+  );
+}
+
+/** A missing document: add a file, send one from the iPhone, label a file that's already here, or mark it not needed. */
+function NeedDialog({ need, files, assetName, onClose, onPick, onPhone, onMark, onSkip }: {
+  need: DocNeed; files: AttachmentMeta[]; assetName: string; onClose: () => void; onPick: () => void; onPhone: () => void; onMark: (f: AttachmentMeta) => Promise<void>; onSkip: () => Promise<void>;
+}) {
+  const others = files.filter((f) => f.kind.toLowerCase() !== need.rule.kind.toLowerCase());
+  return (
+    <Modal title={`Add ${need.label}`} onClose={onClose}>
+      <div className="mut" style={{ marginTop: -8, fontSize: 13.5 }}>{assetName}{need.year ? ` · the receipt or document for ${need.year}` : ""}</div>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+        <button className="btn" onClick={onPick}><Icon name="plus" size={15} color="#fff" /> Choose a file…</button>
+        <button className="pill" onClick={onPhone}><Icon name="camera" size={15} /> From iPhone</button>
+      </div>
+      {others.length > 0 && (
+        <div className="field"><label>Or label a file that's already here</label>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(104px, 1fr))", gap: 10 }}>
+            {others.map((f) => <Tile key={f.id} f={f} onClick={() => onMark(f)} />)}
+          </div>
+        </div>
+      )}
+      <div className="modal-foot">
+        <button className="btn ghost" style={{ marginRight: "auto", color: "#6B7280" }} onClick={onSkip}>Not needed for this asset</button>
+        <button className="pill" onClick={onClose}>Cancel</button>
+      </div>
     </Modal>
   );
 }

@@ -1,3 +1,4 @@
+import { missingDocs } from "../lib/docs";
 import { useMemo, useState } from "react";
 import { useApp } from "../lib/store";
 import { totalsOn, series, valueOf, daysBetween } from "../lib/valuation";
@@ -25,6 +26,7 @@ export default function Overview() {
   // Remind when the last backup outside this computer's Ledgerly folder is over 30 days old.
   const offsite = data.settings.last_offsite_backup;
   const offsiteDays = offsite ? Math.floor((Date.parse(today()) - Date.parse(offsite)) / 86400000) : null;
+  const docsMissing = useMemo(() => { const now = today(); return data.assets.map((a) => ({ a, m: missingDocs(data, a, now) })).filter((x) => x.m.length); }, [data]);
   const needOffsite = isDesktop && data.assets.length > 0 && (offsiteDays == null || offsiteDays > 30);
   const [range, setRange] = useState<"3M" | "YTD" | "1Y" | "All">("YTD");
   const [split, setSplit] = useState<"type" | "category" | "currency" | "owner">("type");
@@ -189,6 +191,24 @@ export default function Overview() {
             </div>
           ))}
         </div>
+        {docsMissing.length > 0 && (
+          <div className="card" style={{ flex: "1.4 1 320px", padding: "16px 20px" }}>
+            <div style={{ display: "flex", alignItems: "center" }}><h3 style={{ flex: 1 }}>Documents to collect</h3>
+              <button className="btn ghost" style={{ fontSize: 12.5 }} onClick={() => { sessionStorage.setItem("assetsMissing", "1"); go({ name: "assets" }); }}>Show on Assets</button></div>
+            <div className="mut" style={{ fontSize: 12.5 }}>{docsMissing.length} asset{docsMissing.length === 1 ? " is" : "s are"} missing {docsMissing.reduce((s, x) => s + x.m.length, 0)} document{docsMissing.reduce((s, x) => s + x.m.length, 0) === 1 ? "" : "s"}</div>
+            {docsMissing.slice(0, 4).map(({ a, m }) => (
+              <div key={a.id} className="click" style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 0", borderTop: "1px solid #F1F2F4", cursor: "pointer" }} onClick={() => go({ name: "asset", id: a.id })}>
+                <AssetIcon data={data} asset={a} size={34} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="ellipsis" style={{ fontSize: 13.5, fontWeight: 600 }}>{a.name}</div>
+                  <div className="mut ellipsis" style={{ fontSize: 12.5 }}>{m.map((x) => x.label).join(" · ")}</div>
+                </div>
+                <Icon name="chev" size={16} color="#9CA3AF" />
+              </div>
+            ))}
+            {docsMissing.length > 4 && <div className="mut" style={{ fontSize: 12.5, paddingTop: 8 }}>and {docsMissing.length - 4} more</div>}
+          </div>
+        )}
       </div>
     </>
   );

@@ -297,6 +297,8 @@ function Panel({ a, data, entry: e, stmtDate, setEntry, onNext, onClose, reload,
     const last = latestOnOrBefore(data.valuations[a.id], stmtDate);
     const n = parseMoney(e?.amount ?? "");
     const [editing, setEditing] = useState<string | null>(null);
+    // Account number: hidden by default; the eye shows it (remembered until Ledgerly is closed).
+    const [showAcct, setShowAcct] = useState(() => sessionStorage.getItem("showAcct") === "1");
     const [ed, setEd] = useState({ amount: "", date: "", note: "" });
     const v = valueOf(data, a, stmtDate);
     return (
@@ -306,6 +308,14 @@ function Panel({ a, data, entry: e, stmtDate, setEntry, onNext, onClose, reload,
           <div style={{ flex: 1, minWidth: 0 }}><div className="ellipsis" style={{ fontWeight: 700, fontSize: 15.5 }}>{a.name}</div><div className="mut ellipsis" style={{ fontSize: 12.5 }}>{[catOf(data, a)?.name, a.institution, a.currency].filter(Boolean).join(" · ")}</div></div>
           <button onClick={onClose} className="mut"><Icon name="x" /></button>
         </div>
+        {a.account_no && (
+          <div className="acctline">
+            <span className="mut" style={{ fontSize: 12.5 }}>{catOf(data, a)?.account_label || "Account number"}</span>
+            <span className="acctno">{showAcct ? a.account_no : "•••• " + a.account_no.replace(/[^A-Za-z0-9]/g, "").slice(-4)}</span>
+            <button className="iconbtn sm" title={showAcct ? "Hide account number" : "Show account number"} aria-label={showAcct ? "Hide account number" : "Show account number"}
+              onClick={() => { const v = !showAcct; setShowAcct(v); sessionStorage.setItem("showAcct", v ? "1" : "0"); }}><Icon name={showAcct ? "eyeoff" : "eye"} size={15} /></button>
+          </div>
+        )}
         <div className="field">
           <label>New value</label>
           <MoneyInput className="input big" currency={a.currency} value={e?.amount ?? ""} placeholder={last ? toTyping(last.amount) : "0"} onChange={(x) => setEntry(a.id, { amount: x })} onKeyDown={(ev) => ev.key === "Enter" && onNext(1)} />

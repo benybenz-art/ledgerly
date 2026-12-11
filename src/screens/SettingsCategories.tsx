@@ -10,7 +10,8 @@ import { saveBatch } from "../lib/repo";
 import { friendlyError, type Stmt } from "../lib/db";
 import { slug } from "../lib/schema";
 import { uid } from "../lib/format";
-import type { AssetType, Category, Data, FieldDef } from "../lib/types";
+import type { AssetType, Category, Data, DocRule, FieldDef } from "../lib/types";
+import { rulesFor, ruleText, MONTHS } from "../lib/docs";
 
 export const BUILT_IN = new Set(["financial", "property", "securities", "liabilities"]);
 
@@ -85,6 +86,7 @@ function CategoryPage({ c, onBack }: { c: Category; onBack: () => void }) {
   const [moving, setMoving] = useState(false);
   const [rename, setRename] = useState<{ title: string; value: string; save: (v: string) => Promise<void> } | null>(null);
   const [adding, setAdding] = useState<"type" | "field" | "doc" | null>(null);
+  const [ruleFor, setRuleFor] = useState<string | null>(null);
   const [showHiddenTypes, setShowHiddenTypes] = useState(false);
   const [showHiddenFields, setShowHiddenFields] = useState(false);
   const [merging, setMerging] = useState<AssetType | null>(null);
@@ -176,8 +178,13 @@ function CategoryPage({ c, onBack }: { c: Category; onBack: () => void }) {
     );
   };
 
-  const docs = c.doc_kinds;
-  const saveDocs = (list: string[], msg: string) => run([{ sql: "UPDATE categories SET doc_kinds=? WHERE id=?", params: [JSON.stringify(list), c.id] }], msg);
+  const rules = rulesFor(c, data);
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const docs = [...c.doc_kinds, ...rules.map((r) => r.kind).filter((k) => !c.doc_kinds.some((d) => same(d, k)))];
+  const ruleOf = (d: string) => rules.find((r) => same(r.kind, d));
+  const docsStmt = (list: string[]): Stmt => ({ sql: "UPDATE categories SET doc_kinds=? WHERE id=?", params: [JSON.stringify(list), c.id] });
+  const rulesStmt = (list: DocRule[]): Stmt => ({ sql: "UPDATE categories SET doc_rules=? WHERE id=?", params: [JSON.stringify(list), c.id] });
+  const saveDocs = (list: string[], msg: string) => run([docsStmt(list)], msg);
   const hiddenTypes = types.filter((t) => t.hidden), hiddenFields = fields.filter((f) => f.hidden);
 
   return (
@@ -206,18 +213,24 @@ function CategoryPage({ c, onBack }: { c: Category; onBack: () => void }) {
         {showHiddenFields && hiddenFields.map(fieldRow)}
       </Section>
 
-      <Section title="Suggested documents" add="Add document kind" onAdd={() => setAdding("doc")}>
-        {docs.map((d, i) => (
-          <div key={d + i} className="setrow">
-            <Icon name="file" size={15} color="#6B7280" />
-            <div style={{ flex: 1 }}>{d}</div>
-            <MoreMenu items={[
-              { label: "Rename", onClick: () => setRename({ title: "Rename document kind", value: d, save: async (v) => { await saveDocs(docs.map((x, j) => (j === i ? v : x)), "Renamed"); } }) },
-              { label: "Remove from suggestions", danger: true, onClick: () => setAsk({ title: `Remove “${d}” from the suggestions?`, label: "Remove", body: <>Files already labelled “{d}” keep their label. It just won't be suggested for new files.</>, run: async () => { await saveDocs(docs.filter((_, j) => j !== i), `${d} removed`); } }) },
-            ]} />
-          </div>
-        ))}
-        {!docs.length && <div className="setrow mut">No suggestions.</div>}
+      <Section title="Documents" add="Add document kind" onAdd={() => setAdding("doc")}>
+        <div className="setrow mut" style={{ fontSize: 12.5 }}>Mark what each asset should have. Anything “needed” shows as missing on the asset until a file with that label is added.</div>
+        {docs.map((d, i) => {
+          const r = ruleOf(d);
+          return (
+            <div key={d + i} className="setrow">
+              <Icon name="file" size={15} color="#6B7280" />
+              <div style={{ flex: 1 }}>{d}</div>
+              <button className={"filter sm" + (r ? " rule-on" : "")} onClick={() => setRuleFor(d)} title="Choose if this is needed">{ruleText(r, data)}</button>
+              <MoreMenu items={[
+                { label: "Needed or optional…", onClick: () => setRuleFor(d) },
+                { label: "Rename", onClick: () => setRename({ title: "Rename document kind", value: d, save: async (v) => { await run([docsStmt(docs.map((x, j) => (j === i ? v : x))), rulesStmt(rules.map((x) => (same(x.kind, d) ? { ...x, kind: v } : x)))], "Renamed"); } }) },
+                { label: "Remove from the list", danger: true, onClick: () => setAsk({ title: `Remove “${d}”?`, label: "Remove", body: <>Files already labelled “{d}” keep their label. It just won't be suggested for new files{r ? ", and it is no longer needed" : ""}.</>, run: async () => { await run([docsStmt(docs.filter((_, j) => j !== i)), ...(r ? [rulesStmt(rules.filter((x) => !same(x.kind, d)))] : [])], `${d} removed`); } }) },
+              ]} />
+            </div>
+          );
+        })}
+        {!docs.length && <div className="setrow mut">No documents listed.</div>}
       </Section>
 
       {ask && <AskDialog ask={ask} onClose={() => setAsk(null)} setAsk={setAsk} />}
@@ -228,6 +241,8 @@ function CategoryPage({ c, onBack }: { c: Category; onBack: () => void }) {
         onSave={async (v, kind) => { await run([{ sql: "INSERT INTO field_defs (id, category_id, label, kind, sort) VALUES (?,?,?,?,?)", params: ["f-" + slug(v) + "-" + uid().slice(0, 4), c.id, v, kind ?? "text", 60] }], "Field added"); setAdding(null); }} />}
       {adding === "doc" && <TextDialog title="Add a suggested document" placeholder="e.g. OR/CR" button="Add" onClose={() => setAdding(null)}
         onSave={async (v) => { await saveDocs([...docs, v], "Added"); setAdding(null); }} />}
+      {ruleFor && <RuleDialog kind={ruleFor} rule={ruleOf(ruleFor)} types={types.filter((t) => !t.hidden)} onClose={() => setRuleFor(null)}
+        onSave={async (r) => { await run([rulesStmt([...rules.filter((x) => !same(x.kind, ruleFor)), ...(r ? [r] : [])]), ...(docs.some((d) => same(d, ruleFor)) && !c.doc_kinds.some((d) => same(d, ruleFor)) ? [docsStmt([...c.doc_kinds, ruleFor])] : [])], r ? `${ruleFor}: ${ruleText(r, data).toLowerCase()}` : `${ruleFor}: optional`); setRuleFor(null); }} />}
       {editing && <CategoryEditor cat={c} onClose={() => setEditing(false)} />}
       {moving && <MoveAssets c={c} onClose={() => setMoving(false)} />}
       {merging && <MergeType t={merging} onClose={() => setMerging(null)} />}
@@ -359,6 +374,45 @@ export function CategoryEditor({ cat, onClose, onSaved }: { cat: Category | null
       <div className="modal-foot">
         <button className="pill" onClick={onClose}>Cancel</button>
         <button className="btn" onClick={save} disabled={!c.name.trim()}>{cat ? "Save" : "Create category"}</button>
+      </div>
+    </Modal>
+  );
+}
+
+/** Needed or optional, once or every year, and for which types. */
+function RuleDialog({ kind, rule, types, onClose, onSave }: { kind: string; rule?: DocRule; types: AssetType[]; onClose: () => void; onSave: (r: DocRule | null) => Promise<void> }) {
+  const [need, setNeed] = useState<"no" | "once" | "yearly">(rule?.need ?? "no");
+  const [month, setMonth] = useState(rule?.month ?? 1);
+  const [only, setOnly] = useState<string[]>(rule?.types ?? []);
+  const [busy, setBusy] = useState(false);
+  const opt = (v: typeof need, label: string, hint: string) => (
+    <label className="radio-row"><input type="radio" checked={need === v} onChange={() => setNeed(v)} /><span><b>{label}</b><br /><span className="mut" style={{ fontSize: 12.5 }}>{hint}</span></span></label>
+  );
+  return (
+    <Modal title={kind} onClose={onClose}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        {opt("no", "Optional", "Suggested when adding a file, never shown as missing.")}
+        {opt("once", "Needed", "Shown as missing until one file with this label is added.")}
+        {opt("yearly", "Needed every year", "For receipts and renewals: one file for each year.")}
+      </div>
+      {need === "yearly" && (
+        <div className="field"><label>Show as missing after</label>
+          <select className="input" value={month} onChange={(e) => setMonth(Number(e.target.value))} style={{ maxWidth: 220 }}>{MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}</select>
+          <div className="mut" style={{ fontSize: 12 }}>The month it's usually paid. Uses the file's document date, or the day it was added.</div>
+        </div>
+      )}
+      {need !== "no" && types.length > 0 && (
+        <div className="field"><label>For which types?</label>
+          <label className="radio-row"><input type="radio" checked={!only.length} onChange={() => setOnly([])} /> All types</label>
+          <label className="radio-row"><input type="radio" checked={only.length > 0} onChange={() => setOnly(only.length ? only : [types[0].id])} /> Only these:</label>
+          {only.length > 0 && <div style={{ display: "flex", gap: 6, flexWrap: "wrap", paddingLeft: 24 }}>
+            {types.map((t) => <button key={t.id} className={"filter sm" + (only.includes(t.id) ? " on" : "")} onClick={() => setOnly(only.includes(t.id) ? (only.length > 1 ? only.filter((x) => x !== t.id) : only) : [...only, t.id])}>{t.name}</button>)}
+          </div>}
+        </div>
+      )}
+      <div className="modal-foot">
+        <button className="pill" onClick={onClose}>Cancel</button>
+        <button className="btn" disabled={busy} onClick={async () => { setBusy(true); await onSave(need === "no" ? null : { kind, need, types: only, ...(need === "yearly" ? { month } : {}) }); setBusy(false); }}>Save</button>
       </div>
     </Modal>
   );

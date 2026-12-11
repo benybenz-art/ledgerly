@@ -1,7 +1,11 @@
 export interface Category {
   id: string; name: string; icon: string; color: string; sort: number; is_liability: number;
   institution_label: string; account_label: string; doc_kinds: string[]; hidden?: number;
+  /** Needed documents; null = Ledgerly's defaults (lib/docs.ts). */
+  doc_rules?: DocRule[] | null;
 }
+/** A document an asset should have: once, or one for every year (shown missing after `month`). types: [] = every type. */
+export interface DocRule { kind: string; need: "once" | "yearly"; types: string[]; month?: number }
 export interface AssetType { id: string; category_id: string; name: string; icon: string; sort: number; hidden?: number }
 export interface FieldDef { id: string; category_id: string; label: string; kind: "text" | "number" | "date"; sort: number; hidden?: number }
 export interface Asset {
@@ -10,6 +14,8 @@ export interface Asset {
   acquired_on: string | null; acquisition_cost: number | null; status: "active" | "closed"; closed_on: string | null;
   notes: string | null;
   owner_id?: string | null; owner_share?: number | null;
+  /** Document kinds marked "not needed" for this asset (JSON list in the db). */
+  doc_skip?: string | null;
 }
 export interface CoOwner { id: string; asset_id: string; name: string; share: number; sort: number }
 export interface Owner { id: string; name: string; kind: "personal" | "joint" | "company" | "other"; in_net_worth: number; sort: number }

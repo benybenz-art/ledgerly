@@ -45,7 +45,7 @@ export async function loadAll(): Promise<Data> {
   const settings: any = {};
   for (const s of sets) settings[s.key] = JSON.parse(s.value);
   const data: Data = {
-    categories: cats.map((c) => ({ ...c, doc_kinds: JSON.parse(c.doc_kinds || "[]") })) as any,
+    categories: cats.map((c) => ({ ...c, doc_kinds: JSON.parse(c.doc_kinds || "[]"), doc_rules: c.doc_rules ? JSON.parse(c.doc_rules) : null })) as any,
     types: types as any,
     fields: fields as any,
     assets: assets as any,
