@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- Development only: runs the photo reader on the fake test documents and puts the results in window.__results. -->
+<meta charset="utf-8" />
+<pre id="out">running…</pre>
+<script type="module">
+  import { readDocument, stopReader } from "/src/lib/ocr.ts";
+  import { extractDetails } from "/src/lib/extract.ts";
+  const files = new URLSearchParams(location.search).get("files").split(",");
+  const results = {};
+  for (const f of files) {
+    const t0 = performance.now();
+    try {
+      const blob = await (await fetch("/tests/fixtures/ocr/" + f)).blob();
+      const r = await readDocument(blob, f.endsWith(".pdf") ? "application/pdf" : blob.type);
+      results[f] = { ms: Math.round(performance.now() - t0), source: r.source, lines: r.lines.map((l) => l.text + "  [" + l.conf.toFixed(2) + "]"), x: extractDetails(r.lines, ["BDO-Makati", "RCBC-Ortigas", "Metrobank-Makati"]) };
+      r.release();
+    } catch (e) { results[f] = { error: String(e && e.stack || e) }; }
+    document.getElementById("out").textContent = JSON.stringify(results, null, 1);
+  }
+  await stopReader();
+  window.__results = results;
+</script>

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useApp } from "../lib/store";
 import { Modal, MoneyInput, parseMoney, toTyping } from "../components/ui";
 import { Icon } from "../components/Icon";
@@ -12,10 +12,22 @@ import { uid, today } from "../lib/format";
 import { friendlyError } from "../lib/db";
 import { slug } from "../lib/schema";
 import { parseShare, shareLabel } from "../lib/valuation";
+import ReadDetails, { type ReadOutcome } from "./ReadDetails";
+import { appendNote } from "../lib/readdetails";
+import { pickFile } from "../lib/files";
+import { prepareFile } from "../lib/images";
+import { backend, b64encode } from "../lib/db";
 
 const PREFIX: Record<string, string> = { financial: "A", property: "P", securities: "S", liabilities: "L" };
 
-export default function AssetForm({ asset, categoryId, onClose, onSaved }: { asset?: Asset; categoryId?: string; onClose: () => void; onSaved?: (id: string) => void }) {
+/** A file read with "Read details", to attach to the new asset when it is saved. */
+type Attach = { file?: File; attachmentId?: string; name: string; kind: string | null; docDate?: string };
+
+export default function AssetForm({ asset, categoryId, onClose, onSaved, startFrom }: {
+  asset?: Asset; categoryId?: string; onClose: () => void; onSaved?: (id: string) => void;
+  /** Opened from "Read details" on a file that is already in Ledgerly (the Inbox). */
+  startFrom?: { outcome: ReadOutcome; attachmentId: string; name: string };
+}) {
   const { data, reload, toast, asOf } = useApp();
   const [a, setA] = useState<Asset>(
     asset ?? {
@@ -56,6 +68,23 @@ export default function AssetForm({ asset, categoryId, onClose, onSaved }: { ass
   const [codeTouched, setCodeTouched] = useState(!!asset);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [reading, setReading] = useState<File | null>(null);
+  const [attach, setAttach] = useState<Attach | null>(null);
+  const applyOutcome = (o: ReadOutcome, att: Omit<Attach, "kind" | "docDate">) => {
+    const v = o.values;
+    setA((x) => ({
+      ...x, category_id: o.categoryId, type_id: o.typeId ?? (x.category_id === o.categoryId ? x.type_id : null),
+      name: v.name || x.name, institution: v.institution || x.institution, account_no: v.account_no || x.account_no,
+      currency: v.currency || x.currency, notes: appendNote(x.notes, v.notes) || null,
+    }));
+    setNewType(null);
+    setFv((f) => ({ ...f, ...v.fields }));
+    if (v.value) { setFirstValue(toTyping(v.value.amount)); if (v.value.date) setFirstDate(v.value.date); }
+    setCodeTouched(false); setCodeText("");
+    setAttach({ ...att, kind: o.docKind, docDate: v.docDate });
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (startFrom) applyOutcome(startFrom.outcome, { attachmentId: startFrom.attachmentId, name: startFrom.name }); }, []);
   const cat = data.categories.find((c) => c.id === a.category_id);
   const types = data.types.filter((t) => t.category_id === a.category_id && (!t.hidden || t.id === a.type_id));
   const fields = data.fields.filter((f) => f.category_id === a.category_id && !f.hidden);
@@ -102,6 +131,17 @@ export default function AssetForm({ asset, categoryId, onClose, onSaved }: { ass
       await saveBatch(coOwnersStmts(final.id, coRows.flatMap((r, i) => (r.name.trim() ? [{ name: r.name, share: coParsed[i] as number }] : []))));
       const v = parseMoney(firstValue);
       if (!asset && v != null) await saveValuation(final.id, firstDate, v, null);
+      if (!asset && attach) {
+        const kind = attach.kind ?? "Other";
+        if (attach.file) {
+          const f = attach.file;
+          const mime = f.type || (f.name.toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/jpeg");
+          const p = await prepareFile(f, mime, localStorage.getItem("keepOriginal") === "1");
+          await (await backend()).attachmentPut({ id: uid(), asset_id: final.id, name: p.name, kind, mime: p.mime, doc_date: attach.docDate || null, data_b64: b64encode(p.bytes), thumb_b64: p.thumb ? b64encode(p.thumb) : null });
+        } else if (attach.attachmentId) {
+          await saveBatch([{ sql: "UPDATE attachments SET asset_id=?, kind=?, doc_date=COALESCE(?, doc_date) WHERE id=?", params: [final.id, kind, attach.docDate || null, attach.attachmentId] }]);
+        }
+      }
       await reload();
       toast(asset ? "Saved" : `Added ${final.name}`);
       onSaved?.(final.id);
@@ -124,6 +164,21 @@ export default function AssetForm({ asset, categoryId, onClose, onSaved }: { ass
           ))}
         </div>
       )}
+      {!asset && (
+        <div className="read-start">
+          {attach ? (
+            <><Icon name="file" size={15} /> <span><b>{attach.name}</b> will be added to this asset{attach.kind ? <> as “{attach.kind}”</> : null}. Check the boxes below before saving.</span>
+              <button type="button" className="link" onClick={() => setAttach(null)}>Don't attach</button></>
+          ) : (
+            <><button type="button" className="pill" onClick={async () => { const fs = await pickFile("image/*,application/pdf,.pdf,.jpg,.jpeg,.png", false); if (fs[0]) setReading(fs[0]); }}>
+              <Icon name="camera" size={14} /> Start from a photo or PDF</button>
+              <span className="mut" style={{ fontSize: 12.5 }}>Reads a TD certificate, statement or tax declaration on this computer and fills in what it finds.</span></>
+          )}
+        </div>
+      )}
+      {reading && <ReadDetails load={async () => reading} mime={reading.type || (reading.name.toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/jpeg")} fileName={reading.name}
+        categoryId={a.category_id} onClose={() => setReading(null)}
+        onUse={(o) => { applyOutcome(o, { file: reading, name: reading.name }); setReading(null); }} />}
       <div className="form-grid">
         <div className="field" style={{ gridColumn: "1 / -1" }}><label>Name</label><input className="input" autoFocus value={a.name} onChange={(e) => set("name", e.target.value)} placeholder={cat?.id === "property" ? "e.g. Family home in Tagaytay" : "e.g. BPI Savings"} /></div>
         <div className="field" style={{ gridColumn: "1 / -1" }}>
