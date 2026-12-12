@@ -11,11 +11,15 @@ import type { AttachmentMeta } from "../lib/types";
 import { prepareFile, makeThumb } from "../lib/images";
 import { AssetPicker } from "./AssetPicker";
 import { openCapture, sendCaptureHere, useCaptureStatus, combineAttachments } from "./Capture";
+import ReadDetails, { type ReadOutcome } from "../screens/ReadDetails";
+import AssetForm from "../screens/AssetForm";
 
 const MAX_FILE = 25 * 1024 * 1024;
 
 export function Files({ assetId, policyId, kinds: baseKinds, title = "Files", inbox }: { assetId?: string; policyId?: string; kinds: string[]; title?: string; inbox?: boolean }) {
-  const { data, reload, toast } = useApp();
+  const { data, reload, toast, go } = useApp();
+  const [reading, setReading] = useState<AttachmentMeta | null>(null);
+  const [startFrom, setStartFrom] = useState<{ outcome: ReadOutcome; attachmentId: string; name: string } | null>(null);
   const files = data.attachments.filter((f) => (inbox ? !f.asset_id && !f.policy_id : assetId ? f.asset_id === assetId : f.policy_id === policyId));
   const [filing, setFiling] = useState<AttachmentMeta | null>(null);
   const [filter, setFilter] = useState<string | null>(null);
@@ -155,7 +159,13 @@ export function Files({ assetId, policyId, kinds: baseKinds, title = "Files", in
         }}
         onSkip={async () => { await setSkip(want.rule.kind, true); setWant(null); }} />}
       {filing && <FileItDialog f={filing} onClose={() => setFiling(null)} />}
-      {open && <Viewer f={open} kinds={kinds} onRelabel={async (k) => { await saveBatch([{ sql: "UPDATE attachments SET kind=? WHERE id=?", params: [k, open.id] }]); await reload(); setOpen({ ...open, kind: k }); toast(`Labelled “${k}”`); }} onFile={inbox ? () => { setFiling(open); setOpen(null); } : undefined} onClose={() => setOpen(null)} onDeleted={async () => { await (await backend()).execute("UPDATE attachments SET deleted_at=datetime('now') WHERE id=?", [open.id]); await reload(); setOpen(null); toast("Moved to the trash. You can restore it for 30 days in Settings → Backups & files."); }} />}
+      {open && <Viewer f={open} kinds={kinds} onRelabel={async (k) => { await saveBatch([{ sql: "UPDATE attachments SET kind=? WHERE id=?", params: [k, open.id] }]); await reload(); setOpen({ ...open, kind: k }); toast(`Labelled “${k}”`); }} onFile={inbox ? () => { setFiling(open); setOpen(null); } : undefined}
+        onRead={(asset || inbox) && /^(image\/|application\/pdf)/.test(open.mime ?? "") ? () => { setReading(open); setOpen(null); } : undefined} onClose={() => setOpen(null)} onDeleted={async () => { await (await backend()).execute("UPDATE attachments SET deleted_at=datetime('now') WHERE id=?", [open.id]); await reload(); setOpen(null); toast("Moved to the trash. You can restore it for 30 days in Settings → Backups & files."); }} />}
+      {reading && <ReadDetails key={reading.id} fileName={reading.name} mime={reading.mime} attachmentId={reading.id} asset={asset ?? null}
+        load={async () => new Blob([b64decode(await (await backend()).attachmentGet(reading.id)) as BlobPart], { type: reading.mime || "application/octet-stream" })}
+        onClose={() => setReading(null)}
+        onUse={(o) => { setStartFrom({ outcome: o, attachmentId: reading.id, name: reading.name }); setReading(null); }} />}
+      {startFrom && <AssetForm startFrom={startFrom} onClose={() => setStartFrom(null)} onSaved={(id) => go({ name: "asset", id })} />}
     </div>
   );
 }
@@ -231,7 +241,7 @@ function Tile({ f, onClick, selecting, order = 0 }: { f: AttachmentMeta; onClick
   );
 }
 
-function Viewer({ f, onClose, onDeleted, onFile, kinds, onRelabel }: { f: AttachmentMeta; onClose: () => void; onDeleted: () => void; onFile?: () => void; kinds?: string[]; onRelabel?: (k: string) => void }) {
+function Viewer({ f, onClose, onDeleted, onFile, onRead, kinds, onRelabel }: { f: AttachmentMeta; onClose: () => void; onDeleted: () => void; onFile?: () => void; onRead?: () => void; kinds?: string[]; onRelabel?: (k: string) => void }) {
   const url = useBlobUrl(f, true);
   const [sure, setSure] = useState(false);
   const isImg = (f.mime ?? "").startsWith("image/");
@@ -260,6 +270,7 @@ function Viewer({ f, onClose, onDeleted, onFile, kinds, onRelabel }: { f: Attach
       <div className="modal-foot">
         {!sure ? <button className="btn ghost" style={{ color: "#DC2626", marginRight: "auto" }} onClick={() => setSure(true)}><Icon name="trash" size={14} /> Delete</button>
           : <button className="btn danger" style={{ marginRight: "auto" }} onClick={onDeleted}>Move to trash</button>}
+        {onRead && <button className="pill" onClick={onRead} title="Reads the text on this computer and suggests details to fill in"><Icon name="search" size={15} /> Read details</button>}
         <button className="pill" onClick={save}><Icon name="download" size={15} /> Save a copy</button>
         {onFile && <button className="pill" onClick={onFile}><Icon name="folder" size={15} /> Move to an asset…</button>}
         <button className="btn" onClick={onClose}>Close</button>

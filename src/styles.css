@@ -177,3 +177,23 @@ textarea.input { height: auto; padding: 10px 12px; resize: vertical; }
 .tag-missing { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; font-weight: 600; color: #9a3412; background: #fff7ed; border: 1px solid #fed7aa; border-radius: 999px; padding: 1px 7px; white-space: nowrap; }
 .filter.rule-on { background: #eff6ff; color: #1e40af; border-color: #bfdbfe; }
 .inst-list { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 40; max-height: 280px; box-shadow: 0 12px 30px rgba(17,24,39,.12); }
+
+/* Read details (v0.8.0) */
+.modal.wide:has(.read-grid) { width: 1120px; }
+.read-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 860px) { .read-grid { grid-template-columns: 1fr; } }
+.read-pic { position: sticky; top: 0; }
+.read-page { position: relative; background: #F3F4F6; border-radius: 10px; overflow: hidden; line-height: 0; }
+.read-page img { width: 100%; height: auto; display: block; }
+.read-box { position: absolute; border: 2px solid rgba(37, 99, 235, 0.75); background: rgba(37, 99, 235, 0.08); border-radius: 3px; pointer-events: none; margin: -3px; padding: 3px; box-sizing: content-box; }
+.read-box.unsure { border-color: rgba(217, 119, 6, 0.85); background: rgba(217, 119, 6, 0.1); }
+.read-box.hot { border-color: #111827; background: rgba(250, 204, 21, 0.25); }
+.read-form { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.read-row { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid #EEF0F3; border-radius: 10px; }
+.read-row.off { opacity: 0.6; }
+.read-row:hover { border-color: #CBD5E1; }
+.read-label { display: flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 600; color: #374151; }
+.read-check { font-size: 11px; font-weight: 600; color: #B45309; background: #FEF3C7; border-radius: 99px; padding: 1px 8px; }
+.read-text { font-family: var(--mono, monospace); font-size: 12px; max-height: 220px; overflow: auto; background: #F9FAFB; border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; line-height: 1.5; }
+.read-text div:hover { background: #FEF9C3; }
+.read-start { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 12px; background: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 12px; font-size: 13.5px; }

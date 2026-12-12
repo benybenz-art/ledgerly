@@ -1,0 +1,246 @@
+{
+ "bdo-td-photo.jpg": [
+  {
+   "text": "BDO Unibank, Inc.",
+   "conf": 0.93
+  },
+  {
+   "text": "CERTIFICATE OF TIME DEPOSIT",
+   "conf": 0.96
+  },
+  {
+   "text": "Branch:  Makati - Ayala Avenue",
+   "conf": 0.94
+  },
+  {
+   "text": "Certificate No.:  0012-3456-7890",
+   "conf": 0.9
+  },
+  {
+   "text": "Account Name:  JUAN P. SAMPLE",
+   "conf": 0.94
+  },
+  {
+   "text": "Principal Amount:  PHP 1,000,000.00",
+   "conf": 0.93
+  },
+  {
+   "text": "Interest Rate:  5.500% p.a.",
+   "conf": 0.93
+  },
+  {
+   "text": "Term:  365 days",
+   "conf": 0.95
+  },
+  {
+   "text": "Date of Placement:  March 5, 2026",
+   "conf": 0.95
+  },
+  {
+   "text": "Maturity Date:  March 5, 2027",
+   "conf": 0.96
+  },
+  {
+   "text": "This certificate is non-negotiable. Interests subject to 20% final tax",
+   "conf": 0.85
+  }
+ ],
+ "rcbc-td.png": [
+  {
+   "text": "Rizal Commercial Banking Corporation - Ortigas Center Branch",
+   "conf": 0.95
+  },
+  {
+   "text": "TIME DEPOSIT CERTIFICATE",
+   "conf": 0.96
+  },
+  {
+   "text": "CTD No.  Amount  Interest Rate",
+   "conf": 0.96
+  },
+  {
+   "text": "RC-778812-04  PHP 500,000.00  4.250 %",
+   "conf": 0.93
+  },
+  {
+   "text": "Issue Date  Maturity Date  Term",
+   "conf": 0.96
+  },
+  {
+   "text": "03/05/2026  09/05/2026  6 months",
+   "conf": 0.95
+  },
+  {
+   "text": "Depositor: MARIA L. SAMPLE",
+   "conf": 0.91
+  }
+ ],
+ "metrobank-td.png": [
+  {
+   "text": "Metropolitan Bank & Trust Company",
+   "conf": 0.94
+  },
+  {
+   "text": "Metrobank - Makati Main Branch",
+   "conf": 0.94
+  },
+  {
+   "text": "TIME DEPOSIT CONFIRMATION",
+   "conf": 0.96
+  },
+  {
+   "text": "Account No.  123-7-12345678-9",
+   "conf": 0.95
+  },
+  {
+   "text": "Currency  UsD",
+   "conf": 0.69
+  },
+  {
+   "text": "Placement Amount  USD 20,000.00",
+   "conf": 0.91
+  },
+  {
+   "text": "Rate  3.75% per annum",
+   "conf": 0.96
+  },
+  {
+   "text": "Period  From 15-Jan-2026 to 14-Jul-2026",
+   "conf": 0.96
+  },
+  {
+   "text": "Tenor  180 days",
+   "conf": 0.96
+  }
+ ],
+ "tax-declaration.png": [
+  {
+   "text": "Republic of the Philippines",
+   "conf": 0.96
+  },
+  {
+   "text": "OFFICE OF THE CITY ASSESSOR",
+   "conf": 0.96
+  },
+  {
+   "text": "TAX DECLARATION OF REAL PROPERTY",
+   "conf": 0.96
+  },
+  {
+   "text": "ARP No.:  24-0012-00345",
+   "conf": 0.91
+  },
+  {
+   "text": "PIN:  028-12-003-04-005",
+   "conf": 0.91
+  },
+  {
+   "text": "Location of Property:  Brgy. San Antonio, Makati City",
+   "conf": 0.96
+  },
+  {
+   "text": "Lot Area:  250 sqm",
+   "conf": 0.64
+  },
+  {
+   "text": "Effectivity:  2026",
+   "conf": 0.94
+  },
+  {
+   "text": "Kind  Area  Market Value  Assessed Value",
+   "conf": 0.96
+  },
+  {
+   "text": "Land  250 sgm 5,000,000.00  1,000,000.00",
+   "conf": 0.85
+  },
+  {
+   "text": "TOTAL  5,000,000.00  1,000,000.00",
+   "conf": 0.93
+  }
+ ],
+ "rpt-receipt.png": [
+  {
+   "text": "OFFICIAL RECEIPT",
+   "conf": 0.96
+  },
+  {
+   "text": "Real Property Tax - Form No. 56",
+   "conf": 0.95
+  },
+  {
+   "text": "Office of the City Treasurer, Makati City",
+   "conf": 0.96
+  },
+  {
+   "text": "O.R. No.  1234567",
+   "conf": 0.93
+  },
+  {
+   "text": "Date  January 20, 2026",
+   "conf": 0.96
+  },
+  {
+   "text": "For the year  2026",
+   "conf": 0.96
+  },
+  {
+   "text": "TD No.  24-0012-00345",
+   "conf": 0.94
+  },
+  {
+   "text": "Basic  10,000.00",
+   "conf": 0.96
+  },
+  {
+   "text": "SEF  10,000.00",
+   "conf": 0.94
+  },
+  {
+   "text": "Total Amount Paid  P 20,000.00",
+   "conf": 0.95
+  }
+ ],
+ "rpt-receipt-photo.jpg": [
+  {
+   "text": "OFFICIAL RECEIPT",
+   "conf": 0.95
+  },
+  {
+   "text": "Real Property Tax - Form No. 56",
+   "conf": 0.95
+  },
+  {
+   "text": "Office of the City Treasurer, Makati City",
+   "conf": 0.96
+  },
+  {
+   "text": "O.R. No.  1234567",
+   "conf": 0.9
+  },
+  {
+   "text": "Date  January 20, 2026",
+   "conf": 0.96
+  },
+  {
+   "text": "For the year  2026",
+   "conf": 0.96
+  },
+  {
+   "text": "TD No.  24-0012-00345",
+   "conf": 0.94
+  },
+  {
+   "text": "Basic  10,000.00",
+   "conf": 0.95
+  },
+  {
+   "text": "SEF  10,000.00",
+   "conf": 0.96
+  },
+  {
+   "text": "Total Amount Paid  P 20,000.00",
+   "conf": 0.94
+  }
+ ]
+}

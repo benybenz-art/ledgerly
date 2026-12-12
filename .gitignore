@@ -6,3 +6,4 @@ src-tauri/gen
 test-results
 src-tauri/gen/schemas
 *.tsbuildinfo
+public/ocr
