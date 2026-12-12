@@ -15,6 +15,13 @@ async function migrate() {
   const b = await backend();
   const m = await b.query("SELECT value FROM meta WHERE key='schema_version'");
   let v = Number(m[0]?.value ?? 1);
+  // Before updating a vault that already holds assets, keep a copy of it as it was.
+  const pending = MIGRATIONS.filter((s) => s.version > v);
+  if (pending.length) {
+    const has = await b.query("SELECT 1 FROM assets LIMIT 1");
+    // The update itself runs in one transaction, so a failed copy doesn't stop it.
+    if (has.length) await b.backupBeforeUpdate(pending[pending.length - 1].version).catch((e) => console.warn("Before-update backup failed", e));
+  }
   for (const step of MIGRATIONS) {
     if (step.version <= v) continue;
     await b.batch([...step.sql.map((sql) => ({ sql, params: [] as Param[] })), { sql: "INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", params: [String(step.version)] }]);

@@ -51,6 +51,8 @@ export interface Backend {
   /** Open a mailto: link in the person's mail app. */
   openMail(url: string): Promise<void>;
   backupNow(folder?: string | null): Promise<BackupResult>;
+  /** A kept copy made just before a database update to `version`. */
+  backupBeforeUpdate(version: number): Promise<string>;
   /** One .ledgerly file: everything (with photos and files) or the data only. */
   backupSave(path: string, everything: boolean): Promise<BackupResult>;
   backupList(): Promise<{ path: string; size: number }[]>;
@@ -109,6 +111,7 @@ async function tauriBackend(): Promise<Backend> {
       return listen<CaptureEvent>("capture", (e) => cb(e.payload));
     },
     backupNow: (folder) => invoke("backup_now", { folder: folder ?? null }),
+    backupBeforeUpdate: (version) => invoke("backup_before_update", { version }),
     backupSave: (path, everything) => invoke("backup_save", { path, everything }),
     backupList: () => invoke("backup_list"),
     backupRestore: (path, password) => invoke("backup_restore", { path, password }),
@@ -217,6 +220,7 @@ async function browserBackend(): Promise<Backend> {
     captureStatus: async () => ({ active: false, url: null, target: null, received: 0, idle_seconds: 0 }),
     onCapture: async () => () => {},
     backupNow: async () => ({ path: "(browser preview: backups are made in the desktop app)", total: 0, safe: 0, copied: 0 }),
+    backupBeforeUpdate: async () => "(browser preview)",
     backupSave: async (path) => ({ path, total: 0, safe: 0, copied: 0 }),
     backupList: async () => [],
     backupRestore: async () => {

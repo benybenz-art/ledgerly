@@ -5,7 +5,9 @@ import { Icon } from "../components/Icon";
 import type { Asset } from "../lib/types";
 import { CURRENCIES } from "../lib/currencies";
 import { saveAsset, saveValuation, saveBatch, coOwnersStmts } from "../lib/repo";
-import { suggestCodes, completePrefix, findDuplicate, nextInGroup, compareCodes } from "../lib/codes";
+import { completePrefix, findDuplicate, nextInGroup } from "../lib/codes";
+import { institutionList, suggestForInstitution } from "../lib/institutions";
+import { InstitutionInput } from "../components/InstitutionInput";
 import { uid, today } from "../lib/format";
 import { friendlyError } from "../lib/db";
 import { slug } from "../lib/schema";
@@ -66,16 +68,13 @@ export default function AssetForm({ asset, categoryId, onClose, onSaved }: { ass
   // ---- ID: continue the owner's own pattern ----
   const allCodes = useMemo(() => data.assets.map((x) => x.code).filter((c): c is string => !!c), [data]);
   const catCodes = useMemo(() => data.assets.filter((x) => x.category_id === a.category_id && x.id !== a.id && x.code).map((x) => x.code!), [data, a.category_id, a.id]);
+  const instList = useMemo(() => institutionList(data.assets, a.id), [data, a.id]);
   const codeSuggestions = useMemo(() => {
-    // Base: the latest asset at the same institution in this category, else the latest in the category.
-    const inst = (a.institution ?? "").trim().toLowerCase();
-    const sameInst = inst ? data.assets.filter((x) => x.category_id === a.category_id && x.id !== a.id && x.code && (x.institution ?? "").trim().toLowerCase() === inst).map((x) => x.code!).sort(compareCodes) : [];
-    const base = sameInst[sameInst.length - 1] ?? null;
-    const s = suggestCodes(catCodes, allCodes, base);
-    if (base) s[0] = { ...s[0], label: `Next at ${a.institution!.trim()}` };
+    // Known institution: next number in its group. New institution: a new group. None: continue the latest.
+    const s = suggestForInstitution(data.assets, a.category_id, a.institution, a.id);
     if (!s.length) s.push({ code: nextInGroup(allCodes, PREFIX[a.category_id] ?? (cat?.name[0] ?? "X").toUpperCase(), "", 3), label: "Suggested" });
     return s;
-  }, [catCodes, allCodes, a.institution, a.category_id, a.id, data, cat]);
+  }, [allCodes, a.institution, a.category_id, a.id, data, cat]);
   const shownCode = codeTouched ? codeText : codeSuggestions[0]?.code ?? "";
   const dup = findDuplicate(shownCode, data.assets, a.id);
   const prefixDone = codeTouched ? completePrefix(codeText, catCodes, allCodes) : null;
@@ -162,7 +161,12 @@ export default function AssetForm({ asset, categoryId, onClose, onSaved }: { ass
             {currencies.map((c) => <option key={c} value={c}>{c} {CURRENCIES.find((x) => x.code === c)?.name ? "· " + CURRENCIES.find((x) => x.code === c)!.name : ""}</option>)}
           </select>
         </div>
-        <div className="field"><label>{cat?.institution_label ?? "Institution"}</label><input className="input" value={a.institution ?? ""} onChange={(e) => set("institution", e.target.value)} /></div>
+        <div className="field"><label>{cat?.institution_label ?? "Institution"}</label>
+          <InstitutionInput value={a.institution ?? ""} onChange={(v) => set("institution", v)} list={instList} categoryId={a.category_id}
+            categoryName={(id) => data.categories.find((c) => c.id === id)?.name ?? id}
+            onPick={(name) => { set("institution", name); if (!asset) { setCodeTouched(false); setCodeText(""); } }} />
+          {!asset && !codeTouched && (a.institution ?? "").trim() && shownCode && <span className="mut" style={{ fontSize: 12 }}>ID: <b>{shownCode}</b> ({codeSuggestions[0]?.label})</span>}
+        </div>
         <div className="field"><label>{cat?.account_label ?? "Account number"}</label><input className="input" value={a.account_no ?? ""} onChange={(e) => set("account_no", e.target.value)} /></div>
         {fields.map((f) => (
           <div className="field" key={f.id}><label>{f.label}</label><input className="input" type={f.kind === "date" ? "date" : "text"} inputMode={f.kind === "number" ? "decimal" : undefined} value={fv[f.id] ?? ""} onChange={(e) => setFv((x) => ({ ...x, [f.id]: e.target.value }))} /></div>

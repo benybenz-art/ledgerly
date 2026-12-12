@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { gapsOf, entrySkips, checkInfo } from "../lib/progress";
+import { setEntrySkip } from "../components/EntryProgress";
 import { useApp } from "../lib/store";
 import { valueOf, totalsOn, isLiability } from "../lib/valuation";
 import { money, fmtDate, maskAccount, today } from "../lib/format";
@@ -8,17 +10,17 @@ import { AssetIcon, Modal, MoneyInput, parseMoney, toTyping, catOf, typeOf, Empt
 import AssetForm from "./AssetForm";
 import { saveValuation, updateValuation, deleteValuation, deleteAsset } from "../lib/repo";
 import { friendlyError } from "../lib/db";
-import type { Valuation } from "../lib/types";
+import type { Asset, Valuation } from "../lib/types";
 
 import { Files } from "../components/Files";
 import { RemindersCard, InsuranceCard, LoanCard } from "./AssetExtras";
 import { ownerOf, shareOf, shareLabel } from "../lib/valuation";
 
-export default function AssetDetail({ id }: { id: string }) {
+export default function AssetDetail({ id, open }: { id: string; open?: "edit" | "value" }) {
   const { data, asOf, go, reload, toast } = useApp();
   const a = data.assets.find((x) => x.id === id);
-  const [editing, setEditing] = useState(false);
-  const [val, setVal] = useState<Valuation | "new" | null>(null);
+  const [editing, setEditing] = useState(open === "edit");
+  const [val, setVal] = useState<Valuation | "new" | null>(open === "value" ? "new" : null);
   const [reveal, setReveal] = useState(false);
   const [confirmDel, setConfirmDel] = useState(false);
   if (!a) return <Empty icon="grid" title="This asset no longer exists"><button className="btn" onClick={() => go({ name: "assets" })}>Back to assets</button></Empty>;
@@ -46,6 +48,8 @@ export default function AssetDetail({ id }: { id: string }) {
         <button className="pill" onClick={() => setEditing(true)}><Icon name="edit" size={15} /> Edit details</button>
         <button className="btn" onClick={() => setVal("new")}><Icon name="plus" size={16} color="#fff" /> {liab ? "Add balance" : "Add valuation"}</button>
       </div>
+
+      <StillToEnter a={a} onEdit={() => setEditing(true)} onValue={() => setVal("new")} />
 
       <div className="row" style={{ flexWrap: "wrap", alignItems: "flex-start" }}>
         <div style={{ flex: "1.7 1 560px", display: "flex", flexDirection: "column", gap: 20, minWidth: 0 }}>
@@ -196,3 +200,27 @@ function ValuationEditor({ assetId, currency, entry, onClose }: { assetId: strin
       </Modal>
     );
   }
+
+/** "Still to enter" line for data entry, with undo for checks marked not needed. */
+function StillToEnter({ a, onEdit, onValue }: { a: Asset; onEdit: () => void; onValue: () => void }) {
+  const { data, reload } = useApp();
+  if (a.status === "closed") return null;
+  const gaps = gapsOf(data, a, today()).filter((g) => g.check !== "docs"); // documents have their own checklist in Files
+  const skipped = entrySkips(a);
+  if (!gaps.length && !skipped.length) return null;
+  return (
+    <div className="card" style={{ padding: "10px 16px", display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", fontSize: 13 }}>
+      {gaps.length > 0 && <>
+        <Icon name="alert" size={15} color="#C2410C" />
+        <span><b style={{ fontWeight: 650 }}>Still to enter:</b> {gaps.map((g) => g.label).join(" · ")}</span>
+        {gaps.some((g) => g.check === "value") && <button className="pill" style={{ fontSize: 12, padding: "4px 10px" }} onClick={onValue}>Add value</button>}
+        {gaps.some((g) => g.check !== "value") && <button className="pill" style={{ fontSize: 12, padding: "4px 10px" }} onClick={onEdit}>Fill in</button>}
+      </>}
+      {skipped.length > 0 && (
+        <span className="mut" style={{ fontSize: 12, marginLeft: gaps.length ? "auto" : 0 }}>Not needed: {skipped.map((c) => (
+          <button key={c} className="link" style={{ fontSize: 12, fontWeight: 500 }} title="Undo" onClick={async () => { await setEntrySkip(a, c, false); await reload(); }}>{checkInfo(c).group.replace(/^No /, "")} ✕</button>
+        ))}</span>
+      )}
+    </div>
+  );
+}

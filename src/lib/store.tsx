@@ -4,7 +4,7 @@ import type { Data } from "./types";
 export type Route =
   | { name: "overview" }
   | { name: "assets" }
-  | { name: "asset"; id: string }
+  | { name: "asset"; id: string; open?: "edit" | "value" }
   | { name: "update" }
   | { name: "reports" }
   | { name: "settings"; tab?: string }

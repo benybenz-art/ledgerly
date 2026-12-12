@@ -5,7 +5,7 @@ import type { Asset, AttachmentMeta, Category, Data, DocRule } from "./types";
 
 export const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-const TD = /time deposit|\btd\b|certificate of deposit/i;
+export const TD = /time deposit|\btd\b|certificate of deposit/i;
 const FUND = /fund|uitf|trust|investment|insurance|pension|retirement|\bvul\b|\bplan\b/i;
 
 /** Ledgerly's starting rules for the built-in categories (nothing for categories you add). */
