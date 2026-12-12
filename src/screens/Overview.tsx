@@ -12,6 +12,7 @@ import { Row, DoneDialog, ReminderForm } from "./Reminders";
 import { dueSoon } from "../lib/reminders";
 import { today } from "../lib/format";
 import { Files } from "../components/Files";
+import { EntryProgressCard } from "../components/EntryProgress";
 import { openCapture } from "../components/Capture";
 import type { Reminder } from "../lib/types";
 
@@ -102,6 +103,7 @@ export default function Overview() {
         <button className="btn" onClick={() => go({ name: "update" })}><Icon name="edit" size={16} color="#fff" /> Update values</button>
       </div>
       {isDesktop && <InboxCard />}
+      <EntryProgressCard />
       {needOffsite && (
         <div className="card" style={{ background: "#FFF7ED", borderColor: "#FED7AA", display: "flex", gap: 12, alignItems: "center", padding: "12px 16px" }}>
           <Icon name="alert" size={17} color="#C2410C" />

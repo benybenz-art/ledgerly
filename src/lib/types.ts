@@ -16,6 +16,8 @@ export interface Asset {
   owner_id?: string | null; owner_share?: number | null;
   /** Document kinds marked "not needed" for this asset (JSON list in the db). */
   doc_skip?: string | null;
+  /** Data-entry checks marked "not needed" for this asset (JSON list of check ids, lib/progress.ts). */
+  entry_skip?: string | null;
 }
 export interface CoOwner { id: string; asset_id: string; name: string; share: number; sort: number }
 export interface Owner { id: string; name: string; kind: "personal" | "joint" | "company" | "other"; in_net_worth: number; sort: number }

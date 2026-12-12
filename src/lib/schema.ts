@@ -1,6 +1,6 @@
 import type { Stmt } from "./db";
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 6;
 
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -100,6 +100,7 @@ export function seedStatements(): Stmt[] {
  * v2: owners, insurance policies, reminders, loan payments; attachments can belong to a policy.
  * v5: needed documents (categories.doc_rules, assets.doc_skip).
  * v3: co-owners per asset; categories, types and extra fields can be hidden instead of deleted.
+ * v6: data-entry progress: per-asset "not needed" checks (assets.entry_skip).
  * v4: photo vault: attachments point to an encrypted file (blob), keep a small preview, and go to a 30-day trash.
  */
 export const MIGRATIONS: { version: number; sql: string[] }[] = [
@@ -178,6 +179,10 @@ export const MIGRATIONS: { version: number; sql: string[] }[] = [
       `ALTER TABLE categories ADD COLUMN doc_rules TEXT`,
       `ALTER TABLE assets ADD COLUMN doc_skip TEXT`,
     ],
+  },
+  {
+    version: 6,
+    sql: [`ALTER TABLE assets ADD COLUMN entry_skip TEXT`],
   },
 ];
 

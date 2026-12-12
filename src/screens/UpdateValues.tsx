@@ -10,6 +10,7 @@ import { fetchRate } from "../lib/rates";
 import { friendlyError } from "../lib/db";
 import type { Asset, Data } from "../lib/types";
 import { symbolOf } from "../lib/currencies";
+import PasteDialog from "./PasteDialog";
 
 interface Entry { amount: string; date: string | null; note: string }
 
@@ -32,6 +33,7 @@ export default function UpdateValues() {
   const [sel, setSel] = useState<string | null>(null);
   const [review, setReview] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [paste, setPaste] = useState<{ text: string; startId: string | null } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const rowRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
@@ -76,6 +78,22 @@ export default function UpdateValues() {
     window.addEventListener("keydown", k, true);
     return () => window.removeEventListener("keydown", k, true);
   }, [toast]);
+
+  // Pasting several cells copied from Excel (anywhere on this screen) opens the paste preview.
+  const pasteState = useRef({ sel: sel as string | null });
+  pasteState.current.sel = sel;
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (document.querySelector(".overlay")) return;
+      const text = e.clipboardData?.getData("text/plain") ?? "";
+      if (!/[\t\n]/.test(text.trim())) return; // a single value: let the box take it
+      e.preventDefault();
+      const rowId = Object.entries(rowRefs.current).find(([, el]) => el && el === e.target)?.[0] ?? null;
+      setPaste({ text, startId: rowId ?? pasteState.current.sel });
+    };
+    document.addEventListener("paste", onPaste, true);
+    return () => document.removeEventListener("paste", onPaste, true);
+  }, []);
 
   const dateOf = (id: string) => entries[id]?.date ?? stmtDate;
   const isDone = (id: string) => parseMoney(entries[id]?.amount ?? "") != null;
@@ -222,6 +240,7 @@ export default function UpdateValues() {
               ))}
               {institutions.map(([i, n]) => <button key={i} className={"filter" + (filter === "inst:" + i ? " on" : "")} onClick={() => setFilter(filter === "inst:" + i ? "all" : "inst:" + i)}>{i} · {n}</button>)}
               {foreign.map((c) => <button key={c} className={"filter" + (filter === "cur:" + c ? " on" : "")} onClick={() => setFilter(filter === "cur:" + c ? "all" : "cur:" + c)}>{c}</button>)}
+              <button className="pill" style={{ marginLeft: "auto", padding: "5px 11px", fontSize: 12.5 }} title="Paste Asset IDs and values copied from Excel" onClick={() => setPaste({ text: "", startId: sel })}><Icon name="copy" size={13} /> Paste from Excel</button>
             </div>
           </div>
           <div style={{ display: "flex", gap: 12, padding: "6px 16px", fontSize: 11, fontWeight: 600, color: "#9CA3AF", textTransform: "uppercase", letterSpacing: ".05em", borderTop: "1px solid #F1F2F4" }}>
@@ -234,6 +253,19 @@ export default function UpdateValues() {
           onNext={(d) => focusNext(selected.id, d)} onClose={() => setSel(null)} reload={reload} toast={toast} />}
       </div>
 
+      {paste && (
+        <PasteDialog data={data} text={paste.text} order={list} available={new Set(active.map((a) => a.id))} startId={paste.startId}
+          dateOf={dateOf} warnPct={warnPct} onClose={() => setPaste(null)}
+          onFill={(items) => {
+            setEntries((old) => {
+              const n = { ...old };
+              for (const it of items) n[it.id] = { amount: it.amount, date: old[it.id]?.date ?? null, note: it.note ?? old[it.id]?.note ?? "" };
+              return n;
+            });
+            setPaste(null);
+            toast(`Filled in ${items.length} value${items.length === 1 ? "" : "s"}. Check them, then Review & save.`);
+          }} />
+      )}
       {review && (
         <Modal title={`Save values for ${fmtDate(stmtDate)}?`} onClose={() => setReview(false)} wide>
           <table className="tbl">

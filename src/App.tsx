@@ -238,7 +238,7 @@ export default function App() {
         <main className="main" ref={mainRef} tabIndex={-1} key={route.name + ("id" in route ? route.id : "")}>
           {route.name === "overview" && <Overview />}
           {route.name === "assets" && <Assets />}
-          {route.name === "asset" && <AssetDetail id={route.id} />}
+          {route.name === "asset" && <AssetDetail key={route.id + (route.open ?? "")} id={route.id} open={route.open} />}
           {route.name === "update" && <UpdateValues />}
           {route.name === "reports" && <Reports />}
           {route.name === "settings" && <Settings initialTab={route.tab} />}

@@ -719,6 +719,19 @@ fn backup_now(state: State<AppState>, folder: Option<String>) -> CmdResult<Backu
     Ok(BackupResult { path: path.to_string_lossy().to_string(), total: names.len(), safe, copied })
 }
 
+/// A copy kept before a database update (new tables or columns), e.g. "Before-update-v6-Ledgerly-backup-….ledgerly".
+/// Never pruned, like the "Before-restore" copies.
+#[tauri::command]
+fn backup_before_update(state: State<AppState>, version: u32) -> CmdResult<String> {
+    let v = state.0.lock().map_err(err)?;
+    let _ = conn!(v); // must be unlocked
+    let dir = v.dir.join("backups");
+    fs::create_dir_all(&dir).map_err(err)?;
+    let path = dir.join(format!("Before-update-v{}-{}", version, backup_name()));
+    write_atomic(&path, &make_backup_bytes(&v.dir)?)?;
+    Ok(path.to_string_lossy().to_string())
+}
+
 /// "Save a backup file…": one .ledgerly file, with everything (default) or the data only.
 #[tauri::command]
 fn backup_save(state: State<AppState>, path: String, everything: bool) -> CmdResult<BackupResult> {
@@ -735,7 +748,7 @@ fn backup_save(state: State<AppState>, path: String, everything: bool) -> CmdRes
 
 fn prune_backups(dir: &Path) {
     if let Ok(rd) = fs::read_dir(dir) {
-        // Only the automatic copies; "Before-restore" and "Before-photo-vault" copies are kept.
+        // Only the automatic copies; "Before-restore", "Before-photo-vault" and "Before-update" copies are kept.
         let mut files: Vec<PathBuf> = rd
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.extension().map(|x| x == "ledgerly").unwrap_or(false))
@@ -920,6 +933,7 @@ pub fn run() {
             capture_status,
             open_mail,
             backup_now,
+            backup_before_update,
             backup_save,
             backup_list,
             backup_restore,
