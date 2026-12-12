@@ -1,6 +1,6 @@
 import type { Stmt } from "./db";
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -101,6 +101,7 @@ export function seedStatements(): Stmt[] {
  * v5: needed documents (categories.doc_rules, assets.doc_skip).
  * v3: co-owners per asset; categories, types and extra fields can be hidden instead of deleted.
  * v6: data-entry progress: per-asset "not needed" checks (assets.entry_skip).
+ * v7: time deposit terms, one row per term (lib/deposits.ts).
  * v4: photo vault: attachments point to an encrypted file (blob), keep a small preview, and go to a 30-day trash.
  */
 export const MIGRATIONS: { version: number; sql: string[] }[] = [
@@ -183,6 +184,18 @@ export const MIGRATIONS: { version: number; sql: string[] }[] = [
   {
     version: 6,
     sql: [`ALTER TABLE assets ADD COLUMN entry_skip TEXT`],
+  },
+  {
+    version: 7,
+    sql: [
+      `CREATE TABLE IF NOT EXISTS deposit_terms (
+        id TEXT PRIMARY KEY, asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+        start_date TEXT NOT NULL, maturity_date TEXT NOT NULL, term_n INTEGER NOT NULL, term_unit TEXT NOT NULL DEFAULT 'days',
+        principal REAL NOT NULL, rate REAL NOT NULL, basis INTEGER NOT NULL DEFAULT 365, tax_rate REAL NOT NULL DEFAULT 20,
+        cert_no TEXT, at_maturity TEXT NOT NULL DEFAULT 'add', outcome TEXT, interest_received REAL, note TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+      `CREATE INDEX IF NOT EXISTS deposit_terms_asset ON deposit_terms(asset_id)`,
+    ],
   },
 ];
 

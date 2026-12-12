@@ -7,7 +7,8 @@ import { Modal } from "../components/ui";
 import { Icon } from "../components/Icon";
 import { readDocument, stopReader, type OcrResult } from "../lib/ocr";
 import { extractDetails, KIND_LABEL, type Extracted } from "../lib/extract";
-import { planFromDocument, chosen, appendNote, type Proposal, type ReadPlan } from "../lib/readdetails";
+import { planFromDocument, chosen, appendNote, depositFrom, type Proposal, type ReadPlan } from "../lib/readdetails";
+import { termStmtsFromRead } from "../lib/deposits";
 import { saveAsset, saveValuation, saveBatch } from "../lib/repo";
 import { friendlyError } from "../lib/db";
 import { today } from "../lib/format";
@@ -18,6 +19,8 @@ export interface ReadOutcome {
   typeId: string | null;
   docKind: string | null;
   values: ReturnType<typeof chosen>;
+  /** Time deposits: the stated term (so a rollover repeats it). */
+  term?: ReadPlan["term"];
 }
 
 export default function ReadDetails({ load, mime, fileName, asset, categoryId, attachmentId, onClose, onUse, onSaved }: {
@@ -93,6 +96,8 @@ export default function ReadDetails({ load, mime, fileName, asset, categoryId, a
       };
       await saveAsset(next, fv);
       if (c.value) await saveValuation(asset.id, c.value.date || today(), c.value.amount, null);
+      const dep = depositFrom(plan, c);
+      if (dep) await saveBatch(termStmtsFromRead(data, next, dep));
       if (attachmentId) {
         const att = data.attachments.find((f) => f.id === attachmentId);
         await saveBatch([{ sql: "UPDATE attachments SET kind=?, doc_date=? WHERE id=?", params: [plan.docKind ?? att?.kind ?? "Other", c.docDate || att?.doc_date || null, attachmentId] }]);
@@ -110,7 +115,7 @@ export default function ReadDetails({ load, mime, fileName, asset, categoryId, a
 
   const use = () => {
     if (!plan) return;
-    onUse?.({ categoryId: plan.categoryId, typeId: plan.typeId, docKind: plan.docKind, values: chosen(props) });
+    onUse?.({ categoryId: plan.categoryId, typeId: plan.typeId, docKind: plan.docKind, values: chosen(props), term: plan.term });
   };
 
   const cur = asset?.currency ?? props.find((p) => p.key === "currency")?.value ?? data.settings.base_currency;
@@ -176,7 +181,7 @@ export default function ReadDetails({ load, mime, fileName, asset, categoryId, a
                 {p.current && p.current.trim() && p.key !== "notes" && p.current.trim() !== p.value.trim() && <span className="mut" style={{ fontSize: 12 }}>Now: {p.current}{!p.on ? " (kept)" : " (will be replaced)"}</span>}
               </div>
             ))}
-            {found.kind === "td_certificate" && props.some((p) => p.key === "notes") && <div className="mut" style={{ fontSize: 12 }}>Rate and term go in notes for now; they get their own boxes in the next update.</div>}
+            {found.kind === "td_certificate" && props.some((p) => p.key === "rate") && <div className="mut" style={{ fontSize: 12 }}>The principal, rate and dates become the deposit's terms, with the 20% tax and net yield worked out.</div>}
             <button className="link" style={{ alignSelf: "flex-start", fontSize: 13 }} onClick={() => setShowText((v) => !v)}>{showText ? "Hide" : "Show"} all the text it read ({res.lines.length} lines)</button>
             {showText && (
               <div className="read-text">

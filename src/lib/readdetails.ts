@@ -5,8 +5,9 @@
 import type { Asset, AssetType, FieldDef } from "./types";
 import type { Extracted, Found } from "./extract";
 import { KIND_DOC } from "./extract";
+import type { ReadTerm } from "./deposits";
 
-export type PropKey = "name" | "institution" | "account_no" | "currency" | "value" | "notes" | "doc_date" | `field:${string}`;
+export type PropKey = "name" | "institution" | "account_no" | "currency" | "value" | "rate" | "notes" | "doc_date" | `field:${string}`;
 
 export interface Proposal {
   key: PropKey;
@@ -38,6 +39,10 @@ export interface ReadPlan {
   typeId: string | null;
   docKind: string | null;
   proposals: Proposal[];
+  /** Time deposits: the stated term, so a rollover repeats it (e.g. 6 months rather than 184 days). */
+  term?: { n: number; unit: "days" | "months" | "years" };
+  /** Id of the category's Maturity date field, if it has one. */
+  maturityField?: string;
 }
 
 const money = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -98,18 +103,16 @@ export function planFromDocument(x: Extracted, ctx: ReadContext): ReadPlan {
 
   // Custom fields that exist in this category.
   const maturity = fields.find((f) => /maturity/i.test(f.label));
-  if (maturity && x.maturityDate) add({ key: `field:${maturity.id}`, label: maturity.label, value: x.maturityDate.value, current: fv[maturity.id] ?? "", sure: x.maturityDate.sure, line: x.maturityDate.line, input: "date" });
+  // On a certificate the maturity date belongs with the rate and principal, so it is ticked even if it changes the box.
+  if (maturity && x.maturityDate) add({ key: `field:${maturity.id}`, label: maturity.label, value: x.maturityDate.value, current: fv[maturity.id] ?? "", sure: x.maturityDate.sure, line: x.maturityDate.line, input: "date", ...(td ? { on: true } : {}) });
   const area = fields.find((f) => /area/i.test(f.label));
   if (area && x.area) add({ key: `field:${area.id}`, label: area.label, value: String(x.area.value), current: fv[area.id] ?? "", sure: x.area.sure, line: x.area.line, input: "number" });
 
   // Notes: details Ledgerly has no box for yet (rate and term get their own boxes in v0.9.0).
   const notes: string[] = [];
-  if (td) {
-    const parts: string[] = [];
-    if (x.rate) parts.push(`${x.rate.value}% a year`);
-    if (x.term) parts.push(`${x.term.value.n} ${x.term.value.unit}`);
-    if (x.startDate && x.maturityDate) parts.push(`${x.startDate.value} to ${x.maturityDate.value}`);
-    if (parts.length) notes.push(`Time deposit: ${parts.join(", ")}.`);
+  // Time deposits: the rate goes into the deposit's terms (with the principal, start and maturity dates).
+  if (td && x.rate) {
+    add({ key: "rate", label: "Interest rate (% a year)", value: String(x.rate.value), sure: x.rate.sure, line: x.rate.line, input: "number", on: true });
   }
   if (x.kind === "tax_declaration") {
     const parts: string[] = [];
@@ -137,7 +140,7 @@ export function planFromDocument(x: Extracted, ctx: ReadContext): ReadPlan {
   let typeId: string | null = a?.type_id ?? null;
   if (!a && td) typeId = ctx.types.find((t) => t.category_id === categoryId && !t.hidden && /time deposit|\btd\b/i.test(t.name))?.id ?? null;
 
-  return { categoryId, typeId, docKind: KIND_DOC[x.kind], proposals: out };
+  return { categoryId, typeId, docKind: KIND_DOC[x.kind], proposals: out, term: td && x.term ? x.term.value : undefined, maturityField: maturity?.id };
 }
 
 /** The ticked proposals, as changes. */
@@ -155,9 +158,17 @@ export function chosen(ps: Proposal[]) {
     currency: get("currency")?.value.trim(),
     value: v && Number.isFinite(amount) ? { amount, date: v.date || "" } : undefined,
     notes: get("notes")?.value.trim(),
+    rate: get("rate") ? Number(get("rate")!.value.replace(/[^0-9.]/g, "")) || undefined : undefined,
     docDate: get("doc_date")?.value.trim(),
     fields,
   };
+}
+
+/** A time deposit's terms from the ticked details, or null if something needed is missing. */
+export function depositFrom(plan: Pick<ReadPlan, "term" | "maturityField">, c: ReturnType<typeof chosen>): ReadTerm | null {
+  const maturity = plan.maturityField ? c.fields[plan.maturityField] : undefined;
+  if (!c.rate || !c.value || !c.value.date || !maturity || maturity <= c.value.date) return null;
+  return { principal: c.value.amount, start: c.value.date, maturity, rate: c.rate, cert: c.account_no ?? null, n: plan.term?.n, unit: plan.term?.unit };
 }
 
 /** Adds a line to notes without repeating it. */

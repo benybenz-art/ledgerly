@@ -2,6 +2,7 @@
 // Everything runs inside the app; files never leave the computer.
 import ExcelJS from "exceljs";
 import JSZip from "jszip";
+import { termMath, termLabel } from "./deposits";
 import type { Data, Asset } from "./types";
 import type { Stmt } from "./db";
 import { valueOf, totalsOn, isLiability, ownerOf } from "./valuation";
@@ -570,6 +571,21 @@ export async function exportWorkbook(data: Data, asOf: string): Promise<Uint8Arr
     head(lp);
     for (const p of pays.sort((x, y) => x.date.localeCompare(y.date))) lp.addRow([code(p.asset_id), data.assets.find((a) => a.id === p.asset_id)?.name, new Date(p.date), p.amount, p.principal, p.interest, p.note]);
     lp.getColumn(3).numFmt = "yyyy-mm-dd"; for (const c of [4, 5, 6]) lp.getColumn(c).numFmt = money;
+  }
+
+  const terms = Object.values(data.depositTerms ?? {}).flat();
+  if (terms.length) {
+    const td = wb.addWorksheet("Time Deposit Terms");
+    td.columns = [{ header: "Asset ID", width: 10 }, { header: "Deposit", width: 30 }, { header: "Start", width: 12 }, { header: "Maturity", width: 12 }, { header: "Term", width: 11 },
+      { header: "Principal", width: 15 }, { header: "Rate %", width: 8 }, { header: "Days basis", width: 9 }, { header: "Tax %", width: 7 }, { header: "Interest before tax", width: 15 },
+      { header: "Tax", width: 13 }, { header: "Interest after tax", width: 15 }, { header: "Received", width: 13 }, { header: "At maturity", width: 14 }, { header: "Status", width: 11 }, { header: "Certificate no.", width: 16 }, { header: "Note", width: 24 }];
+    head(td);
+    for (const x of terms.sort((p, q) => (code(p.asset_id) ?? "").localeCompare(code(q.asset_id) ?? "") || p.start_date.localeCompare(q.start_date))) {
+      const m = termMath(x);
+      td.addRow([code(x.asset_id), data.assets.find((a) => a.id === x.asset_id)?.name, new Date(x.start_date), new Date(x.maturity_date), termLabel(x), x.principal, x.rate, x.basis, x.tax_rate,
+        m.gross, m.tax, m.net, x.interest_received, x.at_maturity === "add" ? "Interest added" : "Paid out", x.outcome === "rolled" ? "Rolled over" : x.outcome === "withdrawn" ? "Withdrawn" : "Current", x.cert_no, x.note]);
+    }
+    td.getColumn(3).numFmt = "yyyy-mm-dd"; td.getColumn(4).numFmt = "yyyy-mm-dd"; for (const c of [6, 10, 11, 12, 13]) td.getColumn(c).numFmt = money;
   }
 
   // Categories and types

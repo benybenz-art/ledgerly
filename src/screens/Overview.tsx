@@ -13,6 +13,8 @@ import { dueSoon } from "../lib/reminders";
 import { today } from "../lib/format";
 import { Files } from "../components/Files";
 import { EntryProgressCard } from "../components/EntryProgress";
+import { currentTerm, depositSummary, termMath } from "../lib/deposits";
+import { addMonths } from "../lib/reminders";
 import { openCapture } from "../components/Capture";
 import type { Reminder } from "../lib/types";
 
@@ -59,11 +61,16 @@ export default function Overview() {
       if (a.status === "closed") continue;
       const v = valueOf(data, a, asOf);
       if (v.status === "not_acquired" || v.status === "closed") continue;
+      // A time deposit keeps its principal until maturity, so it isn't stale while its term runs.
+      const term = currentTerm(data, a.id);
+      if (term && term.maturity_date > asOf) continue;
       const days = v.valuedOn ? daysBetween(v.valuedOn, asOf) : 99999;
       if (days > (data.settings.stale_days || 60)) out.push({ a, when: v.valuedOn, days });
     }
     return out.sort((x, y) => y.days - x.days);
   }, [data, asOf]);
+
+  const deposits = useMemo(() => depositSummary(data, today()), [data]);
 
   const dialogs = (
     <>
@@ -193,6 +200,36 @@ export default function Overview() {
             </div>
           ))}
         </div>
+        {deposits.count > 0 && (
+          <div className="card" style={{ flex: "1.4 1 320px", padding: "16px 20px" }}>
+            <h3>Time deposits</h3>
+            <div style={{ marginTop: 8 }}>
+              <div className="lbl" style={{ fontSize: 11 }}>Interest after tax, next 12 months</div>
+              <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{money(deposits.netNext12, base)}</div>
+              <div className="mut" style={{ fontSize: 12.5 }}>from deposits maturing by {fmtDate(addMonths(today(), 12))}{deposits.missingRate ? `; ${deposits.missingRate} left out (no exchange rate)` : ""}</div>
+            </div>
+            {deposits.matured.slice(0, 3).map(({ a, t }) => (
+              <div key={a.id} className="click" style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 0", borderTop: "1px solid #F1F2F4", cursor: "pointer", marginTop: 8 }} onClick={() => go({ name: "asset", id: a.id })}>
+                <AssetIcon data={data} asset={a} size={34} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="ellipsis" style={{ fontSize: 13.5, fontWeight: 600 }}>{a.name}</div>
+                  <div style={{ fontSize: 12.5, color: "#B45309" }}>Matured {fmtDate(t.maturity_date)}: roll over or withdraw</div>
+                </div>
+                <Icon name="chev" size={16} color="#9CA3AF" />
+              </div>
+            ))}
+            {deposits.next && (
+              <div className="click" style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 0", borderTop: "1px solid #F1F2F4", cursor: "pointer", marginTop: deposits.matured.length ? 0 : 8 }} onClick={() => go({ name: "asset", id: deposits.next!.a.id })}>
+                <AssetIcon data={data} asset={deposits.next.a} size={34} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="ellipsis" style={{ fontSize: 13.5, fontWeight: 600 }}>{deposits.next.a.name}</div>
+                  <div className="mut" style={{ fontSize: 12.5 }}>Next to mature, {fmtDate(deposits.next.t.maturity_date)} · {money(termMath(deposits.next.t).net, deposits.next.a.currency, { decimals: 2 })} after tax</div>
+                </div>
+                <Icon name="chev" size={16} color="#9CA3AF" />
+              </div>
+            )}
+          </div>
+        )}
         {docsMissing.length > 0 && (
           <div className="card" style={{ flex: "1.4 1 320px", padding: "16px 20px" }}>
             <div style={{ display: "flex", alignItems: "center" }}><h3 style={{ flex: 1 }}>Documents to collect</h3>

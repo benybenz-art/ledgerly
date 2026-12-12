@@ -14,6 +14,8 @@ import type { Asset, Valuation } from "../lib/types";
 
 import { Files } from "../components/Files";
 import { RemindersCard, InsuranceCard, LoanCard } from "./AssetExtras";
+import { DepositCard } from "./Deposits";
+import { isTimeDeposit } from "../lib/progress";
 import { ownerOf, shareOf, shareLabel } from "../lib/valuation";
 
 export default function AssetDetail({ id, open }: { id: string; open?: "edit" | "value" }) {
@@ -87,6 +89,7 @@ export default function AssetDetail({ id, open }: { id: string; open?: "edit" | 
             <div style={{ marginTop: 10 }}><LineChart points={points} currency={a.currency} dots={points.length < 25} color={cat?.color ?? "#2563EB"} height={230} /></div>
           </div>
           {liab && <LoanCard a={a} />}
+          {(isTimeDeposit(data, a) || (data.depositTerms[a.id] ?? []).length > 0) && <DepositCard a={a} />}
           <Files assetId={a.id} kinds={cat?.doc_kinds ?? []} />
         </div>
 

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { extractDetails } from "../src/lib/extract";
-import { planFromDocument, chosen, appendNote, type ReadContext } from "../src/lib/readdetails";
+import { planFromDocument, chosen, appendNote, depositFrom, type ReadContext } from "../src/lib/readdetails";
 import type { Asset, AssetType, FieldDef } from "../src/lib/types";
 import ocr from "./fixtures/ocr/ocr-lines.json";
 
@@ -28,11 +28,15 @@ describe("read details: new asset", () => {
     expect(get(p, "currency").value).toBe("USD");
     expect(get(p, "value").date).toBe("2026-01-15"); // principal as of the start date
     expect(get(p, "field:f-financial-maturity-date").value).toBe("2026-07-14");
-    expect(get(p, "notes").value).toMatch(/^Time deposit: [\d.]+% a year/);
+    expect(get(p, "rate").value).toBe("3.75");
+    expect(get(p, "notes")).toBeUndefined();
     expect(p.every((x) => x.on)).toBe(true);
     const c = chosen(p);
     expect(c.value!.amount).toBeGreaterThan(0);
     expect(c.fields["f-financial-maturity-date"]).toBe("2026-07-14");
+    const dep = depositFrom(plan, c)!;
+    expect(dep).toMatchObject({ start: "2026-01-15", maturity: "2026-07-14", rate: 3.75, principal: c.value!.amount });
+    expect(depositFrom(plan, { ...c, rate: undefined })).toBeNull();
   });
   it("tax declaration goes to Real Property with market value and area", () => {
     const plan = planFromDocument(read("tax-declaration.png"), ctx());
@@ -61,6 +65,8 @@ describe("read details: existing asset", () => {
     expect(acct.on).toBe(false);
     expect(get(plan.proposals, "institution").on).toBe(true); // same as now
     expect(get(plan.proposals, "field:f-financial-maturity-date").on).toBe(true); // empty now
+    const later = planFromDocument(read("metrobank-td.png"), ctx({ asset, fieldValues: { "f-financial-maturity-date": "2026-01-14" } }));
+    expect(get(later.proposals, "field:f-financial-maturity-date").on).toBe(true); // a certificate's dates belong together
     expect(get(plan.proposals, "name")).toBeUndefined();
     expect(get(plan.proposals, "currency")).toBeUndefined();
   });
