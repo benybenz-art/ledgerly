@@ -13,7 +13,8 @@ import { friendlyError } from "../lib/db";
 import { slug } from "../lib/schema";
 import { parseShare, shareLabel } from "../lib/valuation";
 import ReadDetails, { type ReadOutcome } from "./ReadDetails";
-import { appendNote } from "../lib/readdetails";
+import { appendNote, depositFrom } from "../lib/readdetails";
+import { termStmtsFromRead } from "../lib/deposits";
 import { pickFile } from "../lib/files";
 import { prepareFile } from "../lib/images";
 import { backend, b64encode } from "../lib/db";
@@ -21,7 +22,7 @@ import { backend, b64encode } from "../lib/db";
 const PREFIX: Record<string, string> = { financial: "A", property: "P", securities: "S", liabilities: "L" };
 
 /** A file read with "Read details", to attach to the new asset when it is saved. */
-type Attach = { file?: File; attachmentId?: string; name: string; kind: string | null; docDate?: string };
+type Attach = { file?: File; attachmentId?: string; name: string; kind: string | null; docDate?: string; rate?: number; term?: ReadOutcome["term"] };
 
 export default function AssetForm({ asset, categoryId, onClose, onSaved, startFrom }: {
   asset?: Asset; categoryId?: string; onClose: () => void; onSaved?: (id: string) => void;
@@ -81,7 +82,7 @@ export default function AssetForm({ asset, categoryId, onClose, onSaved, startFr
     setFv((f) => ({ ...f, ...v.fields }));
     if (v.value) { setFirstValue(toTyping(v.value.amount)); if (v.value.date) setFirstDate(v.value.date); }
     setCodeTouched(false); setCodeText("");
-    setAttach({ ...att, kind: o.docKind, docDate: v.docDate });
+    setAttach({ ...att, kind: o.docKind, docDate: v.docDate, rate: v.rate, term: o.term });
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { if (startFrom) applyOutcome(startFrom.outcome, { attachmentId: startFrom.attachmentId, name: startFrom.name }); }, []);
@@ -131,6 +132,12 @@ export default function AssetForm({ asset, categoryId, onClose, onSaved, startFr
       await saveBatch(coOwnersStmts(final.id, coRows.flatMap((r, i) => (r.name.trim() ? [{ name: r.name, share: coParsed[i] as number }] : []))));
       const v = parseMoney(firstValue);
       if (!asset && v != null) await saveValuation(final.id, firstDate, v, null);
+      if (!asset && attach?.rate && v != null) {
+        // A time deposit read from its certificate: save its terms too (the boxes as they are now).
+        const mf = fields.find((f) => f.kind === "date" && /maturity/i.test(f.label));
+        const dep = depositFrom({ term: attach.term, maturityField: mf?.id }, { fields: fvs, rate: attach.rate, value: { amount: v, date: firstDate }, account_no: final.account_no ?? undefined } as any);
+        if (dep) await saveBatch(termStmtsFromRead({ fields: data.fields, depositTerms: {} }, final, dep));
+      }
       if (!asset && attach) {
         const kind = attach.kind ?? "Other";
         if (attach.file) {

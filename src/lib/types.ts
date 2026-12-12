@@ -65,6 +65,7 @@ export interface Data {
   reminders: Reminder[];
   reminderLog: ReminderLog[];
   loanPayments: Record<string, LoanPayment[]>; // asset -> sorted by date asc
+  depositTerms: Record<string, import("./deposits").DepositTerm[]>; // asset -> sorted by start date asc
   coOwners: Record<string, CoOwner[]>; // asset -> sorted
   settings: Settings;
 }

@@ -14,7 +14,7 @@ const base = (assets: Asset[], extra: Partial<Data> = {}): Data => ({
   types: [{ id: "t-bank-account", category_id: "financial", name: "Bank Account", icon: "", sort: 0 }, { id: "t-td", category_id: "financial", name: "Time Deposit", icon: "", sort: 1 }],
   fields: [{ id: "f-mat", category_id: "financial", label: "Maturity date", kind: "date", sort: 1 }],
   assets, fieldValues: {}, valuations: Object.fromEntries(assets.map((a) => [a.id, [{ id: "v", asset_id: a.id, date: "2026-01-01", amount: 1, note: null, batch_id: null }]])),
-  rates: {}, attachments: [], trash: [], owners: [], policies: [], reminders: [], reminderLog: [], loanPayments: {}, coOwners: {},
+  rates: {}, attachments: [], trash: [], owners: [], policies: [], reminders: [], reminderLog: [], loanPayments: {}, depositTerms: {}, coOwners: {},
   settings: { base_currency: "PHP", fallback_rates: {}, auto_lock_minutes: 5, backup_folder: null, fetch_rates: false, stale_days: 60, change_warning_pct: 30 },
   ...extra,
 });
