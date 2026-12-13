@@ -382,6 +382,7 @@ function Prefs() {
         <select className="input" style={{ width: 130 }} value={data.settings.stale_days} onChange={async (e) => { await saveSetting("stale_days", Number(e.target.value)); await reload(); }}>
           {[31, 45, 60, 90, 120, 180, 365].map((d) => <option key={d} value={d}>{d} days</option>)}
         </select>
+        <span className="mut" style={{ fontSize: 12.5 }}>for categories without their own limit (Settings, Categories).</span>
       </div>
       <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
         Warn me when a new value changes by more than

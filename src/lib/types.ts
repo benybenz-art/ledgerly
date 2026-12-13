@@ -3,6 +3,8 @@ export interface Category {
   institution_label: string; account_label: string; doc_kinds: string[]; hidden?: number;
   /** Needed documents; null = Ledgerly's defaults (lib/docs.ts). */
   doc_rules?: DocRule[] | null;
+  /** Months without a new value before an asset "needs a fresh value"; null = the general setting. */
+  stale_months?: number | null;
 }
 /** A document an asset should have: once, or one for every year (shown missing after `month`). types: [] = every type. */
 export interface DocRule { kind: string; need: "once" | "yearly"; types: string[]; month?: number }
@@ -18,6 +20,10 @@ export interface Asset {
   doc_skip?: string | null;
   /** Data-entry checks marked "not needed" for this asset (JSON list of check ids, lib/progress.ts). */
   entry_skip?: string | null;
+  /** Don't ask for a fresh value before this date (snooze). */
+  stale_until?: string | null;
+  /** Own limit in months (e.g. 12 for "check yearly"); null = the category's. */
+  stale_months?: number | null;
 }
 export interface CoOwner { id: string; asset_id: string; name: string; share: number; sort: number }
 export interface Owner { id: string; name: string; kind: "personal" | "joint" | "company" | "other"; in_net_worth: number; sort: number }

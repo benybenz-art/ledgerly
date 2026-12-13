@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useApp } from "../lib/store";
 import { valueOf, isLiability, ownerOf, shareOf, shareLabel, type AssetValue } from "../lib/valuation";
 import { money, fmtDate, maskAccount, today } from "../lib/format";
+import { staleInfo, staleText, ageLabel } from "../lib/stale";
 import { missingDocs } from "../lib/docs";
 import { entryProgress, CHECKS } from "../lib/progress";
 import { matches } from "../lib/search";
@@ -28,7 +29,14 @@ export default function Assets() {
   const [missingOnly, setMissingOnly] = useState(() => { const v = sessionStorage.getItem("assetsMissing") === "1"; sessionStorage.removeItem("assetsMissing"); return v; });
   // "Incomplete" filter (data entry); Overview's Data entry card turns it on, for all checks or one.
   const [incomplete, setIncomplete] = useState<string | null>(() => { const v = sessionStorage.getItem("assetsIncomplete"); sessionStorage.removeItem("assetsIncomplete"); return v; });
-  const [sort, setSort] = useState<"value" | "name" | "updated">("value");
+  const [sort, setSort] = useState<"value" | "name" | "updated" | "stale">("value");
+  // "Needs a fresh value" filter; the Overview card's "show on Assets" turns it on.
+  const [staleOnly, setStaleOnly] = useState(() => { const v = sessionStorage.getItem("assetsStale") === "1"; sessionStorage.removeItem("assetsStale"); return v; });
+  const staleMap = useMemo(() => { const on = today(); return new Map(data.assets.map((a) => [a.id, staleInfo(data, a, on)])); }, [data]);
+  const isStale = (id: string) => !!staleMap.get(id)?.stale;
+  const staleKey = (id: string) => (isStale(id) ? staleMap.get(id)!.days : -1);
+  const nStale = data.assets.filter((a) => isStale(a.id)).length;
+  const staleTag = (id: string) => { const x = staleMap.get(id); return x?.stale ? <span className="tag-stale" title={staleText(x)}>{x.reason === "matured" ? "matured" : x.reason === "no_value" ? "no value" : ageLabel(x.days)}</span> : null; };
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
   const changeView = (v: View) => { setView(v); localStorage.setItem("assetsView", v); };
@@ -44,11 +52,11 @@ export default function Assets() {
   const incompleteLabel = incomplete && incomplete !== "1" ? CHECKS.find((c) => c.id === incomplete)?.group ?? "Incomplete" : "Incomplete";
   const gapTag = (id: string) => (incomplete && gapsFor(id).length ? <span className="tag-missing" title="Still to enter">{gapsFor(id).map((g) => g.label).join(", ")}</span> : null);
   const filtered = values.filter(({ asset: a }) =>
-    (showClosed || a.status !== "closed") && (!missingOnly || nMissing(a.id) > 0) && (!incomplete || gapsFor(a.id).length > 0) && (!cat || a.category_id === cat) && (!cur || a.currency === cur) && (!owner || (a.owner_id || "me") === owner) &&
+    (showClosed || a.status !== "closed") && (!missingOnly || nMissing(a.id) > 0) && (!staleOnly || isStale(a.id)) && (!incomplete || gapsFor(a.id).length > 0) && (!cat || a.category_id === cat) && (!cur || a.currency === cur) && (!owner || (a.owner_id || "me") === owner) &&
     matches(q, [a.name, a.code, a.institution, a.account_no, typeOf(data, a)?.name, catOf(data, a)?.name, a.notes, ownerOf(data, a)?.name]),
   );
   const sorter = (x: AssetValue, y: AssetValue) =>
-    sort === "name" ? x.asset.name.localeCompare(y.asset.name) : sort === "updated" ? (y.valuedOn ?? "").localeCompare(x.valuedOn ?? "") : (y.base ?? -1) - (x.base ?? -1);
+    sort === "name" ? x.asset.name.localeCompare(y.asset.name) : sort === "stale" ? staleKey(y.asset.id) - staleKey(x.asset.id) : sort === "updated" ? (y.valuedOn ?? "").localeCompare(x.valuedOn ?? "") : (y.base ?? -1) - (x.base ?? -1);
   const groups = data.categories.map((c) => ({ c, items: filtered.filter((v) => v.asset.category_id === c.id).sort(sorter) })).filter((g) => g.items.length);
   const currencies = [...new Set(data.assets.map((a) => a.currency))];
   const total = filtered.reduce((s, v) => s + (v.base ?? 0) * (isLiability(data, v.asset) ? -1 : 1), 0);
@@ -65,8 +73,8 @@ export default function Assets() {
   const tabCats = data.categories.filter((c) => !c.hidden || data.assets.some((a) => a.category_id === c.id));
   const catNow = cat ? data.categories.find((c) => c.id === cat) ?? null : null;
   const countIn = (id: string | null, all = false) => data.assets.filter((a) => (!id || a.category_id === id) && (all || showClosed || a.status !== "closed")).length;
-  const nActive = (owner ? 1 : 0) + (cur ? 1 : 0) + (showClosed ? 1 : 0) + (missingOnly ? 1 : 0) + (incomplete ? 1 : 0);
-  const hasFilterMenu = multiOwner || currencies.length > 1 || nClosed > 0 || nAssetsMissing > 0 || missingOnly || nIncomplete > 0 || !!incomplete;
+  const nActive = (owner ? 1 : 0) + (cur ? 1 : 0) + (showClosed ? 1 : 0) + (missingOnly ? 1 : 0) + (incomplete ? 1 : 0) + (staleOnly ? 1 : 0);
+  const hasFilterMenu = multiOwner || currencies.length > 1 || nClosed > 0 || nAssetsMissing > 0 || missingOnly || nIncomplete > 0 || !!incomplete || nStale > 0 || staleOnly;
 
   const doExport = async () => {
     const bytes = await exportWorkbook(data, asOf);
@@ -120,17 +128,19 @@ export default function Assets() {
             </select></label>}
           {(nAssetsMissing > 0 || missingOnly) && <label className="fm-check"><input type="checkbox" checked={missingOnly} onChange={(e) => setMissingOnly(e.target.checked)} /> Missing documents only ({nAssetsMissing})</label>}
           {(nIncomplete > 0 || incomplete) && <label className="fm-check"><input type="checkbox" checked={!!incomplete} onChange={(e) => setIncomplete(e.target.checked ? "1" : null)} /> Incomplete only ({nIncomplete})</label>}
+          {(nStale > 0 || staleOnly) && <label className="fm-check"><input type="checkbox" checked={staleOnly} onChange={(e) => setStaleOnly(e.target.checked)} /> Needs a fresh value ({nStale})</label>}
           {nClosed > 0 && <label className="fm-check"><input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} /> Show sold/closed ({nClosed})</label>}
-          {nActive > 0 && <button className="btn ghost" style={{ alignSelf: "flex-start" }} onClick={() => { setOwner(null); setCur(null); setShowClosed(false); setMissingOnly(false); setIncomplete(null); }}>Clear filters</button>}
+          {nActive > 0 && <button className="btn ghost" style={{ alignSelf: "flex-start" }} onClick={() => { setOwner(null); setCur(null); setShowClosed(false); setMissingOnly(false); setIncomplete(null); setStaleOnly(false); }}>Clear filters</button>}
         </FilterMenu>}
         {owner && <button className="filter sm on" onClick={() => setOwner(null)} title="Remove filter">{data.owners.find((o) => o.id === owner)?.name} <Icon name="x" size={12} color="#fff" /></button>}
         {cur && <button className="filter sm on" onClick={() => setCur(null)} title="Remove filter">{cur} <Icon name="x" size={12} color="#fff" /></button>}
         {missingOnly && <button className="filter sm on" onClick={() => setMissingOnly(false)} title="Remove filter">Missing documents <Icon name="x" size={12} color="#fff" /></button>}
         {incomplete && <button className="filter sm on" onClick={() => setIncomplete(null)} title="Remove filter">{incompleteLabel} <Icon name="x" size={12} color="#fff" /></button>}
+        {staleOnly && <button className="filter sm on" onClick={() => setStaleOnly(false)} title="Remove filter">Needs a fresh value <Icon name="x" size={12} color="#fff" /></button>}
         {showClosed && <button className="filter sm on" onClick={() => setShowClosed(false)} title="Remove filter">Incl. sold/closed <Icon name="x" size={12} color="#fff" /></button>}
         <div className="sp" />
         <select className="pill" value={sort} onChange={(e) => setSort(e.target.value as any)} style={{ padding: "7px 10px" }} aria-label="Sort">
-          <option value="value">Sort: Value</option><option value="name">Sort: Name</option><option value="updated">Sort: Last updated</option>
+          <option value="value">Sort: Value</option><option value="name">Sort: Name</option><option value="updated">Sort: Last updated</option><option value="stale">Sort: Oldest value first</option>
         </select>
         <div className="seg">
           <button className={view === "cards" ? "on" : ""} onClick={() => changeView("cards")}><Icon name="grid" size={14} /> Cards</button>
@@ -183,7 +193,7 @@ export default function Assets() {
                   <div style={{ marginTop: 8, display: "flex", gap: 6, alignItems: "center", justifyContent: "space-between" }}>
                     {v.status === "carried" ? <span className="chip g" style={{ fontWeight: 500, fontSize: 11.5 }}><Icon name="clock" size={12} /> carried from {fmtDate(v.valuedOn, false)}</span>
                       : v.valuedOn ? <span className="mut" style={{ fontSize: 12 }}>Updated {fmtDate(v.valuedOn, false)}</span> : <span className="mut" style={{ fontSize: 12 }}>&nbsp;</span>}
-                    {missingTag(a.id)}{gapTag(a.id)}
+                    {missingTag(a.id)}{gapTag(a.id)}{staleTag(a.id)}
                   </div>
                 </div>
               );
@@ -203,7 +213,7 @@ export default function Assets() {
                   const a = v.asset, ch = change(v);
                   return (
                     <tr key={a.id} className="rowlink" data-nav tabIndex={0} onClick={() => go({ name: "asset", id: a.id })}>
-                      <td><span style={{ display: "flex", gap: 10, alignItems: "center", minWidth: 0 }}><AssetIcon data={data} asset={a} size={26} /><b style={{ fontWeight: 600 }}>{a.name}</b>{missingTag(a.id)}{gapTag(a.id)}{a.currency !== base && <span className="chip blue" style={{ fontSize: 10.5, padding: "2px 6px" }}>{a.currency}</span>}{a.status === "closed" && <span className="chip g" style={{ fontSize: 10.5 }}>Closed</span>}{multiOwner && (a.owner_id || "me") !== "me" && <span className="chip g" style={{ fontSize: 10.5, padding: "2px 6px" }}>{ownerOf(data, a)?.name}</span>}{shareOf(a) < 1 && <span className="chip g" style={{ fontSize: 10.5, padding: "2px 6px" }}>{shareLabel(shareOf(a) * 100)}</span>}</span></td>
+                      <td><span style={{ display: "flex", gap: 10, alignItems: "center", minWidth: 0 }}><AssetIcon data={data} asset={a} size={26} /><b style={{ fontWeight: 600 }}>{a.name}</b>{missingTag(a.id)}{gapTag(a.id)}{staleTag(a.id)}{a.currency !== base && <span className="chip blue" style={{ fontSize: 10.5, padding: "2px 6px" }}>{a.currency}</span>}{a.status === "closed" && <span className="chip g" style={{ fontSize: 10.5 }}>Closed</span>}{multiOwner && (a.owner_id || "me") !== "me" && <span className="chip g" style={{ fontSize: 10.5, padding: "2px 6px" }}>{ownerOf(data, a)?.name}</span>}{shareOf(a) < 1 && <span className="chip g" style={{ fontSize: 10.5, padding: "2px 6px" }}>{shareLabel(shareOf(a) * 100)}</span>}</span></td>
                       <td style={{ color: "#4B5563" }}>{typeOf(data, a)?.name}</td>
                       <td style={{ color: "#4B5563", maxWidth: 220 }} className="ellipsis">{a.institution}</td>
                       <td className="mut">{maskAccount(a.account_no)}</td>

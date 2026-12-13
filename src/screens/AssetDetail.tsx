@@ -8,13 +8,15 @@ import { Icon } from "../components/Icon";
 import { LineChart } from "../components/Charts";
 import { AssetIcon, Modal, MoneyInput, parseMoney, toTyping, catOf, typeOf, Empty } from "../components/ui";
 import AssetForm from "./AssetForm";
-import { saveValuation, updateValuation, deleteValuation, deleteAsset } from "../lib/repo";
+import { saveValuation, updateValuation, deleteValuation, deleteAsset, saveBatch } from "../lib/repo";
 import { friendlyError } from "../lib/db";
 import type { Asset, Valuation } from "../lib/types";
 
 import { Files } from "../components/Files";
 import { RemindersCard, InsuranceCard, LoanCard } from "./AssetExtras";
 import { DepositCard } from "./Deposits";
+import { staleInfo, ageLabel, limitLabel, snoozeStmt, ownLimitStmt } from "../lib/stale";
+import { addMonths } from "../lib/reminders";
 import { isTimeDeposit } from "../lib/progress";
 import { ownerOf, shareOf, shareLabel } from "../lib/valuation";
 
@@ -96,6 +98,7 @@ export default function AssetDetail({ id, open }: { id: string; open?: "edit" | 
         <div style={{ flex: "1 1 340px", display: "flex", flexDirection: "column", gap: 20, minWidth: 0 }}>
           <div className="card">
             <h3 style={{ marginBottom: 6 }}>Value history</h3>
+            <FreshLine a={a} />
             {!vals.length && <div className="mut" style={{ padding: "12px 0" }}>No values yet.</div>}
             <div style={{ maxHeight: 360, overflow: "auto" }}>
               {[...vals].reverse().map((x, i, arr) => {
@@ -226,4 +229,23 @@ function StillToEnter({ a, onEdit, onValue }: { a: Asset; onEdit: () => void; on
       )}
     </div>
   );
+}
+
+/** "Needs a fresh value" for this asset, with snooze and "check yearly" (lib/stale.ts). */
+function FreshLine({ a }: { a: Asset }) {
+  const { data, reload, toast, asOf } = useApp();
+  const x = staleInfo(data, a, asOf);
+  if (!x) return null;
+  const set = async (stmt: Parameters<typeof saveBatch>[0][number], msg: string) => { await saveBatch([stmt]); await reload(); toast(msg); };
+  const own = a.stale_months ?? null;
+  const parts: React.ReactNode[] = [];
+  if (x.stale && x.reason !== "matured") {
+    parts.push(<span key="s" style={{ color: "#92400E", fontWeight: 600 }}>Needs a fresh value: {x.reason === "no_value" ? "no value yet" : ageLabel(x.days)}</span>);
+    parts.push(<button key="z" className="link" onClick={() => set(snoozeStmt(a, addMonths(asOf, 3)), `Reminder moved to ${fmtDate(addMonths(asOf, 3))}`)}>Remind me in 3 months</button>);
+    if (own !== 12) parts.push(<button key="y" className="link" onClick={() => set(ownLimitStmt(a, 12), "Will ask for a new value once a year")}>Check yearly</button>);
+  }
+  if (x.snoozedUntil) parts.push(<span key="u" className="mut">Snoozed until {fmtDate(x.snoozedUntil)} <button className="link" onClick={() => set(snoozeStmt(a, null), "Snooze removed")}>Undo</button></span>);
+  if (own) parts.push(<span key="o" className="mut">Asks for a new value every {limitLabel({ months: own })} <button className="link" onClick={() => set(ownLimitStmt(a, null), "Back to the category's limit")}>Use category limit</button></span>);
+  if (!parts.length) return null;
+  return <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", fontSize: 12.5, marginBottom: 6 }}>{parts}</div>;
 }
