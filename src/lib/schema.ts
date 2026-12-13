@@ -1,6 +1,6 @@
 import type { Stmt } from "./db";
 
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -102,6 +102,7 @@ export function seedStatements(): Stmt[] {
  * v3: co-owners per asset; categories, types and extra fields can be hidden instead of deleted.
  * v6: data-entry progress: per-asset "not needed" checks (assets.entry_skip).
  * v7: time deposit terms, one row per term (lib/deposits.ts).
+ * v8: "needs a fresh value" limits per category and per asset, and snoozes (lib/stale.ts).
  * v4: photo vault: attachments point to an encrypted file (blob), keep a small preview, and go to a 30-day trash.
  */
 export const MIGRATIONS: { version: number; sql: string[] }[] = [
@@ -195,6 +196,19 @@ export const MIGRATIONS: { version: number; sql: string[] }[] = [
         cert_no TEXT, at_maturity TEXT NOT NULL DEFAULT 'add', outcome TEXT, interest_received REAL, note TEXT,
         created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
       `CREATE INDEX IF NOT EXISTS deposit_terms_asset ON deposit_terms(asset_id)`,
+    ],
+  },
+  {
+    version: 8,
+    sql: [
+      `ALTER TABLE categories ADD COLUMN stale_months INTEGER`,
+      `ALTER TABLE assets ADD COLUMN stale_until TEXT`,
+      `ALTER TABLE assets ADD COLUMN stale_months INTEGER`,
+      // Benz's limits (12 Dec 2026): Financial 2 months, Stocks & Crypto 1, Liabilities 2, Real Property 12.
+      `UPDATE categories SET stale_months=2 WHERE id='financial'`,
+      `UPDATE categories SET stale_months=1 WHERE id='securities'`,
+      `UPDATE categories SET stale_months=2 WHERE id='liabilities'`,
+      `UPDATE categories SET stale_months=12 WHERE id='property'`,
     ],
   },
 ];

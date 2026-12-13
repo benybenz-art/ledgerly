@@ -199,6 +199,16 @@ function CategoryPage({ c, onBack }: { c: Category; onBack: () => void }) {
         <MoreMenu label="Category actions" items={catMenu} />
       </div>
 
+      <div className="card" style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", padding: "12px 16px" }}>
+        <span style={{ fontWeight: 600 }}>Ask for a fresh value after</span>
+        <select className="input" style={{ width: 170 }} value={c.stale_months ?? 0}
+          onChange={(e) => { const v = Number(e.target.value); run([{ sql: "UPDATE categories SET stale_months=? WHERE id=?", params: [v || null, c.id] }], v ? `${c.name}: fresh value after ${v === 12 ? "a year" : v + (v === 1 ? " month" : " months")}` : `${c.name}: uses the general setting`); }}>
+          <option value={0}>General setting ({data.settings.stale_days || 60} days)</option>
+          {[1, 2, 3, 6, 12, 24].map((m) => <option key={m} value={m}>{m === 12 ? "1 year" : m === 24 ? "2 years" : m === 1 ? "1 month" : `${m} months`}</option>)}
+        </select>
+        <span className="mut" style={{ fontSize: 12.5 }}>without a new value. Time deposits wait until maturity. Single assets can be snoozed or set to yearly on their own page.</span>
+      </div>
+
       <Section title="Types" add="Add type" onAdd={() => setAdding("type")}>
         {types.filter((t) => !t.hidden).map(typeRow)}
         {!types.some((t) => !t.hidden) && <div className="setrow mut">No types yet.</div>}

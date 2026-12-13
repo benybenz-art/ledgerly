@@ -1,3 +1,4 @@
+import { staleList } from "../lib/stale";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "../lib/store";
 import { valueOf, totalsOn, latestOnOrBefore, isLiability } from "../lib/valuation";
@@ -103,13 +104,17 @@ export default function UpdateValues() {
     return [...m.entries()].filter(([, n]) => n > 1).sort((a, b) => b[1] - a[1]).slice(0, 4);
   }, [active]);
 
+  // "Needs a fresh value": same rule as the Overview, oldest value first.
+  const staleMap = useMemo(() => new Map(staleList(data, today()).map((x) => [x.a.id, x.days])), [data]);
   const list = active.filter((a) => {
     if (filter === "todo" && isDone(a.id)) return false;
+    if (filter === "stale" && !staleMap.has(a.id)) return false;
     if (filter.startsWith("inst:") && a.institution !== filter.slice(5)) return false;
     if (filter.startsWith("cur:") && a.currency !== filter.slice(4)) return false;
     if (filter.startsWith("cat:") && a.category_id !== filter.slice(4)) return false;
     return matches(q, [a.name, a.code, a.institution, a.account_no, typeOf(data, a)?.name]);
   });
+  if (filter === "stale") list.sort((x, y) => (staleMap.get(y.id) ?? 0) - (staleMap.get(x.id) ?? 0));
   const done = active.filter((a) => isDone(a.id)).length;
 
   // Preview totals with the typed values applied.
@@ -235,6 +240,7 @@ export default function UpdateValues() {
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
               <button className={"filter" + (filter === "all" ? " on" : "")} onClick={() => setFilter("all")}>All · {active.length}</button>
               <button className={"filter" + (filter === "todo" ? " on" : "")} onClick={() => setFilter("todo")}>Not updated · {active.length - done}</button>
+              {staleMap.size > 0 && <button className={"filter" + (filter === "stale" ? " on" : "")} title="Oldest value first" onClick={() => setFilter(filter === "stale" ? "all" : "stale")}>Needs a fresh value · {staleMap.size}</button>}
               {data.categories.filter((c) => active.some((a) => a.category_id === c.id)).length > 1 && data.categories.filter((c) => active.some((a) => a.category_id === c.id)).map((c) => (
                 <button key={c.id} className={"filter" + (filter === "cat:" + c.id ? " on" : "")} onClick={() => setFilter(filter === "cat:" + c.id ? "all" : "cat:" + c.id)}>{c.name}</button>
               ))}

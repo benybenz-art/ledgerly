@@ -1,7 +1,7 @@
 import { missingDocs } from "../lib/docs";
 import { useMemo, useState } from "react";
 import { useApp } from "../lib/store";
-import { totalsOn, series, valueOf, daysBetween } from "../lib/valuation";
+import { totalsOn, series } from "../lib/valuation";
 import { money, compact, fmtDate, pct } from "../lib/format";
 import { Icon } from "../components/Icon";
 import { LineChart, Donut, Sparkline, PALETTE } from "../components/Charts";
@@ -13,7 +13,13 @@ import { dueSoon } from "../lib/reminders";
 import { today } from "../lib/format";
 import { Files } from "../components/Files";
 import { EntryProgressCard } from "../components/EntryProgress";
-import { currentTerm, depositSummary, termMath } from "../lib/deposits";
+import { depositSummary, termMath } from "../lib/deposits";
+import { staleList, staleText, snoozeStmt, ownLimitStmt } from "../lib/stale";
+import { MoreMenu } from "../components/Menu";
+import { monthChange, monthTitle } from "../lib/changes";
+import { previousMonth } from "./WhatChanged";
+import { saveBatch } from "../lib/repo";
+import type { Asset } from "../lib/types";
 import { addMonths } from "../lib/reminders";
 import { openCapture } from "../components/Capture";
 import type { Reminder } from "../lib/types";
@@ -55,20 +61,13 @@ export default function Overview() {
     return Object.entries(src).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v], i) => ({ label: name(k), value: v, color: PALETTE[i % PALETTE.length] }));
   }, [t, tAll, split, data]);
 
-  const stale = useMemo(() => {
-    const out: { a: (typeof data.assets)[0]; when: string | null; days: number }[] = [];
-    for (const a of data.assets) {
-      if (a.status === "closed") continue;
-      const v = valueOf(data, a, asOf);
-      if (v.status === "not_acquired" || v.status === "closed") continue;
-      // A time deposit keeps its principal until maturity, so it isn't stale while its term runs.
-      const term = currentTerm(data, a.id);
-      if (term && term.maturity_date > asOf) continue;
-      const days = v.valuedOn ? daysBetween(v.valuedOn, asOf) : 99999;
-      if (days > (data.settings.stale_days || 60)) out.push({ a, when: v.valuedOn, days });
-    }
-    return out.sort((x, y) => y.days - x.days);
-  }, [data, asOf]);
+  const stale = useMemo(() => staleList(data, asOf), [data, asOf]);
+  const { reload, toast } = useApp();
+  const snooze = async (a: Asset, until: string | null, own?: number) => {
+    await saveBatch([own ? ownLimitStmt(a, own) : snoozeStmt(a, until)]);
+    await reload();
+    toast(own ? `${a.name}: asked for a new value once a year` : `${a.name}: reminder moved to ${fmtDate(until!)}`);
+  };
 
   const deposits = useMemo(() => depositSummary(data, today()), [data]);
 
@@ -111,6 +110,7 @@ export default function Overview() {
       </div>
       {isDesktop && <InboxCard />}
       <EntryProgressCard />
+      <MonthCard />
       {needOffsite && (
         <div className="card" style={{ background: "#FFF7ED", borderColor: "#FED7AA", display: "flex", gap: 12, alignItems: "center", padding: "12px 16px" }}>
           <Icon name="alert" size={17} color="#C2410C" />
@@ -188,17 +188,22 @@ export default function Overview() {
         </div>
         <div className="card" style={{ flex: "1.4 1 320px", padding: "16px 20px" }}>
           <div style={{ display: "flex", alignItems: "center" }}><h3 style={{ flex: 1 }}>Needs a fresh value</h3><span className="mut" style={{ fontSize: 12.5 }}>{stale.length} items</span></div>
-          {stale.length === 0 && <div className="mut" style={{ fontSize: 13, padding: "18px 0" }}>Everything has a value from the last {data.settings.stale_days || 60} days.</div>}
-          {stale.slice(0, 4).map(({ a, when, days }) => (
-            <div key={a.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 0", borderTop: "1px solid #F1F2F4" }}>
-              <AssetIcon data={data} asset={a} size={34} />
+          {stale.length === 0 && <div className="mut" style={{ fontSize: 13, padding: "18px 0" }}>Everything is up to date. Limits per category are in Settings, Categories.</div>}
+          {stale.slice(0, 4).map((x) => (
+            <div key={x.a.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 0", borderTop: "1px solid #F1F2F4" }}>
+              <AssetIcon data={data} asset={x.a} size={34} />
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div className="ellipsis" style={{ fontSize: 13.5, fontWeight: 600 }}>{a.name}</div>
-                <div className="mut" style={{ fontSize: 12.5 }}>{when ? `Last value ${fmtDate(when)} · ${days < 45 ? days + " days" : Math.round(days / 30.4) + " months"} old` : "No value yet"}</div>
+                <div className="ellipsis" style={{ fontSize: 13.5, fontWeight: 600 }}>{x.a.name}</div>
+                <div className="mut" style={{ fontSize: 12.5 }}>{staleText(x)}</div>
               </div>
-              <button className="btn ghost" style={{ fontSize: 12.5 }} onClick={() => go({ name: "asset", id: a.id })}>Update</button>
+              <button className="btn ghost" style={{ fontSize: 12.5 }} onClick={() => go({ name: "asset", id: x.a.id })}>Update</button>
+              <MoreMenu items={[
+                { label: "Remind me in 3 months", onClick: () => snooze(x.a, addMonths(asOf, 3)) },
+                { label: "This rarely changes: check yearly", onClick: () => snooze(x.a, null, 12), disabled: "months" in x.limit && x.limit.months >= 12 },
+              ]} />
             </div>
           ))}
+          {stale.length > 4 && <button className="link" style={{ fontSize: 12.5, paddingTop: 8 }} onClick={() => { sessionStorage.setItem("assetsStale", "1"); go({ name: "assets" }); }}>and {stale.length - 4} more: show on Assets</button>}
         </div>
         {deposits.count > 0 && (
           <div className="card" style={{ flex: "1.4 1 320px", padding: "16px 20px" }}>
@@ -267,4 +272,28 @@ function InboxCard() {
     );
   }
   return <Files inbox kinds={["Photo", "PDF", "Other"]} title={`Inbox · ${n} to file`} />;
+}
+
+/** Once a month: last month's change in net worth, with a link to Reports → What changed. */
+function MonthCard() {
+  const { data, go } = useApp();
+  const t = today();
+  const month = previousMonth(t);
+  const [seen, setSeen] = useState(() => localStorage.getItem("monthSeen") === t.slice(0, 7));
+  const c = useMemo(() => (seen ? null : monthChange(data, month)), [data, month, seen]);
+  if (seen || !c || (!c.nwStart && !c.nwEnd)) return null;
+  const base = data.settings.base_currency;
+  const close = () => { localStorage.setItem("monthSeen", t.slice(0, 7)); setSeen(true); };
+  return (
+    <div className="card" style={{ display: "flex", gap: 12, alignItems: "center", padding: "12px 16px", flexWrap: "wrap" }}>
+      <Icon name="chart" size={18} color="#2563EB" />
+      <div style={{ flex: 1, minWidth: 220, fontSize: 14 }}>
+        <b>{monthTitle(month).split(" ")[0]}:</b> net worth {c.change >= 0 ? "up" : "down"} <b className={c.change >= 0 ? "up" : "dn"}>{money(Math.abs(c.change), base)}</b>
+        {c.pct != null && <> ({c.pct >= 0 ? "+" : "−"}{Math.abs(c.pct).toFixed(1)}%)</>}
+        {c.parts.fx ? <span className="mut"> · {money(c.parts.fx, base, { sign: true })} of it from exchange rates</span> : null}
+      </div>
+      <button className="btn ghost" onClick={() => { close(); go({ name: "reports", view: "changes", month }); }}>See what changed</button>
+      <button className="iconbtn sm" aria-label="Dismiss" onClick={close}><Icon name="x" size={14} /></button>
+    </div>
+  );
 }

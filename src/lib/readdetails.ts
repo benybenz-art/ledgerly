@@ -108,7 +108,7 @@ export function planFromDocument(x: Extracted, ctx: ReadContext): ReadPlan {
   const area = fields.find((f) => /area/i.test(f.label));
   if (area && x.area) add({ key: `field:${area.id}`, label: area.label, value: String(x.area.value), current: fv[area.id] ?? "", sure: x.area.sure, line: x.area.line, input: "number" });
 
-  // Notes: details Ledgerly has no box for yet (rate and term get their own boxes in v0.9.0).
+  // Notes: details Ledgerly has no box for (tax declaration and receipt details).
   const notes: string[] = [];
   // Time deposits: the rate goes into the deposit's terms (with the principal, start and maturity dates).
   if (td && x.rate) {

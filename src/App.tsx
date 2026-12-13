@@ -240,7 +240,7 @@ export default function App() {
           {route.name === "assets" && <Assets />}
           {route.name === "asset" && <AssetDetail key={route.id + (route.open ?? "")} id={route.id} open={route.open} />}
           {route.name === "update" && <UpdateValues />}
-          {route.name === "reports" && <Reports />}
+          {route.name === "reports" && <Reports key={(route.view ?? "") + (route.month ?? "")} view={route.view} month={route.month} />}
           {route.name === "settings" && <Settings initialTab={route.tab} />}
           {route.name === "reminders" && <Reminders />}
           {route.name === "insurance" && <Insurance id={route.id} />}
