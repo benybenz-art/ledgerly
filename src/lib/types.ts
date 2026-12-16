@@ -24,7 +24,11 @@ export interface Asset {
   stale_until?: string | null;
   /** Own limit in months (e.g. 12 for "check yearly"); null = the category's. */
   stale_months?: number | null;
+  /** A loan: the property (asset id) it secures, so its interest counts against that property's rent. */
+  secures_id?: string | null;
 }
+/** A line of income or cost on an asset, in the asset's currency. Amount is positive; the kind says which. */
+export interface IncomeLine { id: string; asset_id: string; date: string; kind: string; amount: number; note: string | null }
 /** A co-owner of one asset. owner_id links the name to an owner (Settings → Owners), so their total includes it. */
 export interface CoOwner { id: string; asset_id: string; name: string; share: number; sort: number; owner_id?: string | null }
 /** holder_id owns `share` percent of company_id (a corporation, joint account or other non-person owner). */
@@ -82,6 +86,7 @@ export interface Data {
   depositTerms: Record<string, import("./deposits").DepositTerm[]>; // asset -> sorted by start date asc
   coOwners: Record<string, CoOwner[]>; // asset -> sorted
   holdings?: Holding[];
+  income?: Record<string, IncomeLine[]>; // asset -> sorted by date asc
   ownerValues?: Record<string, OwnerValue[]>; // owner -> sorted by date asc
   settings: Settings;
 }

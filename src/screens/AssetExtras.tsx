@@ -4,8 +4,8 @@ import { useApp } from "../lib/store";
 import { Icon } from "../components/Icon";
 import { Modal, MoneyInput, parseMoney, toTyping } from "../components/ui";
 import { money, fmtDate, today, uid } from "../lib/format";
-import { saveBatch, loanPaymentSave, valuationUpsert } from "../lib/repo";
-import { latestOnOrBefore, valueOf } from "../lib/valuation";
+import { saveBatch, loanPaymentSave, valuationUpsert, securesStmt } from "../lib/repo";
+import { latestOnOrBefore, valueOf, isLiability } from "../lib/valuation";
 import { allUpcoming, blankReminder, addMonths, monthName } from "../lib/reminders";
 import type { Asset, Data, LoanPayment, Reminder } from "../lib/types";
 import { ReminderForm, DoneDialog, Row } from "./Reminders";
@@ -106,7 +106,7 @@ export function monthsLeft(balance: number, monthly: number | null, annualRate: 
 }
 
 export function LoanCard({ a }: { a: Asset }) {
-  const { data, asOf } = useApp();
+  const { data, asOf, reload, toast } = useApp();
   const [paying, setPaying] = useState<LoanPayment | null>(null);
   const [remind, setRemind] = useState<Reminder | null>(null);
   const terms = loanTerms(data, a);
@@ -144,6 +144,14 @@ export function LoanCard({ a }: { a: Asset }) {
           <div style={{ height: 7, background: "#EEF0F3", borderRadius: 9 }}><div style={{ width: `${paidOff * 100}%`, height: 7, background: "#10B981", borderRadius: 9 }} /></div>
         </div>
       )}
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 14, fontSize: 13.5 }}>
+        <span className="lbl" style={{ fontSize: 11 }}>Secures</span>
+        <select className="input sm" style={{ maxWidth: 320 }} value={a.secures_id ?? ""} onChange={async (e) => { await saveBatch([securesStmt(a.id, e.target.value || null)]); await reload(); toast(e.target.value ? "Linked: its interest now counts against that property's rent" : "Link removed"); }}>
+          <option value="">No property (e.g. a car or personal loan)</option>
+          {data.assets.filter((x) => !isLiability(data, x) && x.status === "active").sort((x, y) => (x.category_id === "property" ? 0 : 1) - (y.category_id === "property" ? 0 : 1) || x.name.localeCompare(y.name)).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+        </select>
+        <span className="mut" style={{ fontSize: 12 }}>Interest paid then counts against that property's income.</span>
+      </div>
       {terms.original == null && terms.monthly == null && <div className="mut" style={{ fontSize: 12.5, marginTop: 10 }}>Add the original amount, interest rate and monthly payment in Edit details to see the payoff estimate.</div>}
       <div style={{ marginTop: 16 }}>
         <div style={{ display: "flex", alignItems: "center" }}><div className="lbl" style={{ flex: 1 }}>Payments</div>{interestPaid > 0 && <span className="mut" style={{ fontSize: 12.5 }}>Interest paid so far {money(interestPaid, a.currency)}</span>}</div>

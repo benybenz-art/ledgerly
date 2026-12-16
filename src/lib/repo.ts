@@ -1,6 +1,6 @@
 import { backend, type Stmt, type Param } from "./db";
 import { SCHEMA, seedStatements, MIGRATIONS } from "./schema";
-import type { Asset, Data, LoanPayment, Owner, Policy, Reminder, Settings, Valuation } from "./types";
+import type { Asset, Data, IncomeLine, LoanPayment, Owner, Policy, Reminder, Settings, Valuation } from "./types";
 import { uid } from "./format";
 
 export async function ensureSchema() {
@@ -31,7 +31,7 @@ async function migrate() {
 
 export async function loadAll(): Promise<Data> {
   const b = await backend();
-  const [cats, types, fields, assets, fvs, vals, rates, atts, sets, owners, pols, pas, rems, rlog, pays, coown, terms, holds, ovals] = await Promise.all([
+  const [cats, types, fields, assets, fvs, vals, rates, atts, sets, owners, pols, pas, rems, rlog, pays, coown, terms, holds, ovals, inc] = await Promise.all([
     b.query("SELECT * FROM categories ORDER BY sort, name"),
     b.query("SELECT * FROM asset_types ORDER BY sort, name"),
     b.query("SELECT * FROM field_defs ORDER BY sort, label"),
@@ -51,6 +51,7 @@ export async function loadAll(): Promise<Data> {
     b.query("SELECT * FROM deposit_terms ORDER BY start_date"),
     b.query("SELECT * FROM holdings ORDER BY sort"),
     b.query("SELECT * FROM owner_values ORDER BY date"),
+    b.query("SELECT * FROM income ORDER BY date"),
   ]);
   const settings: any = {};
   for (const s of sets) settings[s.key] = JSON.parse(s.value);
@@ -73,10 +74,12 @@ export async function loadAll(): Promise<Data> {
     coOwners: {},
     holdings: holds as any,
     ownerValues: {},
+    income: {},
     settings: settings as Settings,
   };
   for (const p of pays) (data.loanPayments[p.asset_id] ??= []).push(p as any);
   for (const t of terms) (data.depositTerms[t.asset_id] ??= []).push(t as any);
+  for (const x of inc) (data.income![x.asset_id] ??= []).push(x as any);
   for (const v of ovals) (data.ownerValues![v.owner_id] ??= []).push(v as any);
   for (const c of coown) (data.coOwners[c.asset_id] ??= []).push(c as any);
   for (const f of fvs) (data.fieldValues[f.asset_id] ??= {})[f.field_id] = f.value;
@@ -224,6 +227,21 @@ export function reminderSave(r: Reminder): Stmt {
 }
 
 // ---------- loan payments ----------
+export function incomeSave(x: IncomeLine): Stmt {
+  return {
+    sql: `INSERT INTO income (id, asset_id, date, kind, amount, note) VALUES (?,?,?,?,?,?)
+          ON CONFLICT(id) DO UPDATE SET date=excluded.date, kind=excluded.kind, amount=excluded.amount, note=excluded.note`,
+    params: [x.id, x.asset_id, x.date, x.kind, x.amount, x.note],
+  };
+}
+/** Which property a loan secures (kept out of ASSET_COLS so other saves never clear it). */
+export function securesStmt(loanId: string, propertyId: string | null): Stmt {
+  return { sql: "UPDATE assets SET secures_id=? WHERE id=?", params: [propertyId, loanId] };
+}
+export function incomeDelete(id: string): Stmt {
+  return { sql: "DELETE FROM income WHERE id=?", params: [id] };
+}
+
 export function loanPaymentSave(p: LoanPayment): Stmt {
   return {
     sql: `INSERT INTO loan_payments (id, asset_id, date, amount, interest, principal, note) VALUES (?,?,?,?,?,?,?)

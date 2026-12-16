@@ -103,6 +103,8 @@ describe("v9 update keeps totals", () => {
       { sql: "INSERT INTO owners VALUES ('j','Joint','joint',1,1)" }, { sql: "INSERT INTO owners VALUES ('c','Corp','company',0,2)" },
       { sql: "INSERT INTO owners VALUES ('p','Spouse','personal',1,3)" },
       { sql: "DROP TABLE holdings" }, { sql: "DROP TABLE owner_values" },
+      // Later versions too, so they can run again.
+      { sql: "DROP TABLE income" }, { sql: "ALTER TABLE assets DROP COLUMN secures_id" },
     ]);
     // asset_coowners.owner_id already exists from v9; recreate it without the column like v8 had.
     await saveBatch([
