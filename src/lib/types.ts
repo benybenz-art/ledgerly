@@ -25,7 +25,13 @@ export interface Asset {
   /** Own limit in months (e.g. 12 for "check yearly"); null = the category's. */
   stale_months?: number | null;
 }
-export interface CoOwner { id: string; asset_id: string; name: string; share: number; sort: number }
+/** A co-owner of one asset. owner_id links the name to an owner (Settings → Owners), so their total includes it. */
+export interface CoOwner { id: string; asset_id: string; name: string; share: number; sort: number; owner_id?: string | null }
+/** holder_id owns `share` percent of company_id (a corporation, joint account or other non-person owner). */
+export interface Holding { id: string; company_id: string; holder_id: string; share: number; sort: number }
+/** A value typed in for a corporation (in the base currency), e.g. equity from audited statements. */
+export interface OwnerValue { id: string; owner_id: string; date: string; amount: number; note: string | null }
+/** kind "personal" = a person; the others can be owned by people or corporations (holdings). in_net_worth is no longer used (v9 turned it into holdings). */
 export interface Owner { id: string; name: string; kind: "personal" | "joint" | "company" | "other"; in_net_worth: number; sort: number }
 export interface Policy {
   id: string; insurer: string; policy_no: string | null; kind: string | null; coverage: number | null; currency: string;
@@ -73,5 +79,7 @@ export interface Data {
   loanPayments: Record<string, LoanPayment[]>; // asset -> sorted by date asc
   depositTerms: Record<string, import("./deposits").DepositTerm[]>; // asset -> sorted by start date asc
   coOwners: Record<string, CoOwner[]>; // asset -> sorted
+  holdings?: Holding[];
+  ownerValues?: Record<string, OwnerValue[]>; // owner -> sorted by date asc
   settings: Settings;
 }

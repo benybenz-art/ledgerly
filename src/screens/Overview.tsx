@@ -1,7 +1,8 @@
 import { missingDocs } from "../lib/docs";
 import { useMemo, useState } from "react";
 import { useApp } from "../lib/store";
-import { totalsOn, series } from "../lib/valuation";
+import { totalsOn, series, ownerValueOn, shareLabel } from "../lib/valuation";
+import { fractionsOf, stakesOf, ownerName, isPerson } from "../lib/ownership";
 import { money, compact, fmtDate, pct } from "../lib/format";
 import { Icon } from "../components/Icon";
 import { LineChart, Donut, Sparkline, PALETTE } from "../components/Charts";
@@ -45,7 +46,15 @@ export default function Overview() {
 
   const t = useMemo(() => totalsOn(data, asOf), [data, asOf]);
   const tAll = useMemo(() => totalsOn(data, asOf, undefined, { allOwners: true }), [data, asOf]);
-  const separate = data.owners.filter((o) => !o.in_net_worth && tAll.byOwner[o.id]);
+  // Your stakes in corporations, and owners you hold no share of (shown, not counted).
+  const owners = useMemo(() => {
+    const frac = fractionsOf(data, "me");
+    const val = (id: string) => ownerValueOn(data, id, asOf).value;
+    const stakes = stakesOf(data, "me").map((h) => ({ name: ownerName(data, h.company_id), share: h.share, amount: (val(h.company_id) * h.share) / 100 }));
+    const notYours = data.owners.filter((o) => o.id !== "me" && !frac[o.id] && !isPerson(o) && tAll.byOwner[o.id]).map((o) => ({ name: o.name, value: val(o.id) }));
+    return { stakes, notYours };
+  }, [data, asOf, tAll]);
+  const typedSum = t.typed.reduce((s, x) => s + x.amount, 0);
   const coming = useMemo(() => dueSoon(data, today()), [data]);
   const [doneR, setDoneR] = useState<Reminder | null>(null);
   const [editR, setEditR] = useState<Reminder | null>(null);
@@ -56,8 +65,8 @@ export default function Overview() {
   const first = pts.length > 1 ? pts[0] : null;
 
   const parts = useMemo(() => {
-    const src = split === "owner" ? Object.fromEntries(Object.entries(tAll.byOwner).filter(([, v]) => v > 0)) : split === "type" ? t.byType : split === "currency" ? t.byCurrency : Object.fromEntries(Object.entries(t.byCategory).filter(([id]) => !data.categories.find((c) => c.id === id)?.is_liability));
-    const name = (k: string) => (split === "owner" ? data.owners.find((o) => o.id === k)?.name ?? "Personal" : split === "type" ? data.types.find((x) => x.id === k)?.name ?? "Other" : split === "category" ? data.categories.find((x) => x.id === k)?.name ?? k : k);
+    const src = split === "owner" ? Object.fromEntries(Object.entries(t.byOwner).filter(([, v]) => v > 0)) : split === "type" ? t.byType : split === "currency" ? t.byCurrency : Object.fromEntries(Object.entries(t.byCategory).filter(([id]) => !data.categories.find((c) => c.id === id)?.is_liability));
+    const name = (k: string) => (split === "owner" ? (k === "me" ? "You directly" : `Through ${data.owners.find((o) => o.id === k)?.name ?? "owner"}`) : split === "type" ? data.types.find((x) => x.id === k)?.name ?? "Other" : split === "category" ? data.categories.find((x) => x.id === k)?.name ?? k : k);
     return Object.entries(src).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v], i) => ({ label: name(k), value: v, color: PALETTE[i % PALETTE.length] }));
   }, [t, tAll, split, data]);
 
@@ -130,7 +139,9 @@ export default function Overview() {
                 {first && first.date !== prevDate && <><span className={"chip " + (t.netWorth >= first.value ? "up" : "dn")} style={{ marginLeft: 6 }}>{t.netWorth >= first.value ? "▲" : "▼"} {money(Math.abs(t.netWorth - first.value), base)} ({Math.abs(((t.netWorth - first.value) / (first.value || 1)) * 100).toFixed(1)}%)</span><span className="mut" style={{ fontSize: 13 }}>since {fmtDate(first.date)}</span></>}
               </div>
               {t.liabilities > 0 && <div className="mut" style={{ fontSize: 12.5, marginTop: 8 }}>Assets {money(t.assets, base)} − liabilities {money(t.liabilities, base)}</div>}
-              {separate.length > 0 && <div className="mut" style={{ fontSize: 12.5, marginTop: 4 }}>Shown separately: {separate.map((o) => `${o.name} ${money(tAll.byOwner[o.id], base)}`).join(" · ")}</div>}
+              {typedSum !== 0 && <div className="mut" style={{ fontSize: 12.5, marginTop: 4 }}>Includes {money(typedSum, base)} for corporations at a value you typed in.</div>}
+              {owners.stakes.length > 0 && <div className="mut" style={{ fontSize: 12.5, marginTop: 4 }}>Through corporations: {owners.stakes.map((x) => `${shareLabel(x.share)} of ${x.name} ${money(x.amount, base)}`).join(" · ")} <button className="link" style={{ fontSize: 12.5 }} onClick={() => go({ name: "reports", view: "owners" })}>See owners</button></div>}
+              {owners.notYours.length > 0 && <div className="mut" style={{ fontSize: 12.5, marginTop: 4 }}>Shown separately (you hold no share): {owners.notYours.map((x) => `${x.name} ${money(x.value, base)}`).join(" · ")}</div>}
               {t.missingRates.length > 0 && <div className="chip warn" style={{ marginTop: 8, whiteSpace: "normal" }}><Icon name="alert" size={13} /> No exchange rate for {t.missingRates.join(", ")}: those assets are left out. Add a rate in Update values or Settings.</div>}
             </div>
             <div className="seg">{(["3M", "YTD", "1Y", "All"] as const).map((r) => <button key={r} className={range === r ? "on" : ""} onClick={() => setRange(r)}>{r}</button>)}</div>
@@ -144,7 +155,7 @@ export default function Overview() {
             <div className="seg">{(data.owners.length > 1 ? (["type", "category", "currency", "owner"] as const) : (["type", "category", "currency"] as const)).map((s) => <button key={s} className={split === s ? "on" : ""} onClick={() => setSplit(s)}>{s[0].toUpperCase() + s.slice(1)}</button>)}</div>
           </div>
           <div style={{ display: "flex", gap: 18, alignItems: "center", marginTop: 16 }}>
-            <Donut parts={parts}><div><div className="mut" style={{ fontSize: 11.5 }}>{split === "owner" ? "all owners" : t.counted + " assets"}</div><div style={{ fontWeight: 700, fontSize: 17 }}>{compact(split === "owner" ? parts.reduce((x, p) => x + p.value, 0) : t.assets, base)}</div></div></Donut>
+            <Donut parts={parts}><div><div className="mut" style={{ fontSize: 11.5 }}>{split === "owner" ? "yours, by holder" : t.counted + " assets"}</div><div style={{ fontWeight: 700, fontSize: 17 }}>{compact(split === "owner" ? parts.reduce((x, p) => x + p.value, 0) : t.assets, base)}</div></div></Donut>
             <div style={{ flex: 1, minWidth: 0 }}>
               {parts.slice(0, 11).map((p) => (
                 <div key={p.label} style={{ display: "flex", alignItems: "center", gap: 9, fontSize: 13, padding: "4px 0" }}>

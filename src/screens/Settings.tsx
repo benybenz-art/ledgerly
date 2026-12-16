@@ -3,15 +3,16 @@ import { useApp } from "../lib/store";
 import { Icon } from "../components/Icon";
 import { Modal, MoneyInput, parseMoney, formatTyping } from "../components/ui";
 import { backend, friendlyError, type BackupResult, type FilesStatus } from "../lib/db";
-import { saveSetting, saveBatch, rateUpsert, ownerUpsert, ensureSchema } from "../lib/repo";
+import { saveSetting, saveBatch, rateUpsert, ensureSchema } from "../lib/repo";
 import { CURRENCIES } from "../lib/currencies";
-import { fmtDate, fileSize, today, uid } from "../lib/format";
+import { fmtDate, fileSize, today } from "../lib/format";
 import { exportWorkbook } from "../lib/excel";
 import { saveBytes } from "../lib/files";
 import ImportDialog from "./ImportDialog";
 import { Categories } from "./SettingsCategories";
+import { Owners } from "./SettingsOwners";
 import { Confirm } from "../components/Menu";
-import type { AttachmentMeta, Owner } from "../lib/types";
+import type { AttachmentMeta } from "../lib/types";
 
 const TABS = [
   ["categories", "Categories & types", "grid"],
@@ -424,56 +425,3 @@ function QuickUnlock() {
   );
 }
 
-function Owners() {
-  const { data, reload, toast } = useApp();
-  const [edit, setEdit] = useState<Owner | null>(null);
-  const [delOwner, setDelOwner] = useState<Owner | null>(null);
-  const count = (id: string) => data.assets.filter((a) => (a.owner_id || "me") === id).length;
-  const KIND: Record<string, string> = { personal: "Personal", joint: "Joint", company: "Corporation", other: "Other" };
-  return (
-    <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      <div style={{ display: "flex", alignItems: "center" }}>
-        <div style={{ flex: 1 }}><h3>Owners</h3><div className="mut" style={{ fontSize: 13, marginTop: 4 }}>Who holds each asset: you, jointly with your spouse, or a corporation. Choose whether each owner counts in your personal net worth.</div></div>
-        <button className="btn" onClick={() => setEdit({ id: uid(), name: "", kind: "company", in_net_worth: 0, sort: data.owners.length + 1 })}><Icon name="plus" size={15} color="#fff" /> Add owner</button>
-      </div>
-      <table className="tbl"><thead><tr><th>Owner</th><th>Kind</th><th>In my net worth</th><th className="num">Assets</th><th /></tr></thead><tbody>
-        {data.owners.map((o) => (
-          <tr key={o.id}>
-            <td style={{ fontWeight: 600 }}>{o.name}</td><td>{KIND[o.kind] ?? o.kind}</td>
-            <td>{o.in_net_worth ? <span className="chip up">Counted</span> : <span className="chip g">Shown separately</span>}</td>
-            <td className="num">{count(o.id)}</td>
-            <td className="num"><button className="btn ghost" onClick={() => setEdit(o)}>Edit</button></td>
-          </tr>
-        ))}
-      </tbody></table>
-      <div className="mut" style={{ fontSize: 12.5 }}>Assets with no owner set belong to Personal. Set an ownership % on an asset (for example 50% for a joint property) and totals count only your share.</div>
-      {edit && (
-        <Modal title={data.owners.some((o) => o.id === edit.id) ? "Edit owner" : "Add an owner"} onClose={() => setEdit(null)}>
-          <div className="field"><label>Name</label><input className="input" autoFocus value={edit.name} placeholder="e.g. Sample Holdings Inc." onChange={(e) => setEdit({ ...edit, name: e.target.value })} /></div>
-          <div className="field"><label>Kind</label>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>{Object.entries(KIND).map(([k, l]) => <button key={k} className={"filter" + (edit.kind === k ? " on" : "")} onClick={() => setEdit({ ...edit, kind: k as Owner["kind"] })}>{l}</button>)}</div>
-          </div>
-          <label style={{ display: "flex", gap: 8, alignItems: "center" }}><input type="checkbox" checked={!!edit.in_net_worth} onChange={(e) => setEdit({ ...edit, in_net_worth: e.target.checked ? 1 : 0 })} /> Count this owner's assets in my net worth</label>
-          <div className="modal-foot">
-            {edit.id !== "me" && data.owners.some((o) => o.id === edit.id) && (
-              <button className="btn ghost" style={{ color: "#DC2626", marginRight: "auto" }} onClick={() => setDelOwner(edit)}>Delete owner</button>
-            )}
-            <button className="pill" onClick={() => setEdit(null)}>Cancel</button>
-            <button className="btn" disabled={!edit.name.trim()} onClick={async () => { await saveBatch([ownerUpsert({ ...edit, name: edit.name.trim() })]); await reload(); setEdit(null); toast("Saved"); }}>Save</button>
-          </div>
-        </Modal>
-      )}
-      {delOwner && (
-        <Confirm title={`Delete the owner “${delOwner.name}”?`} onKeep={() => setDelOwner(null)} onDelete={async () => {
-          const n = count(delOwner.id);
-          await saveBatch([{ sql: "UPDATE assets SET owner_id=NULL WHERE owner_id=?", params: [delOwner.id] }, { sql: "DELETE FROM owners WHERE id=?", params: [delOwner.id] }]);
-          await reload(); setDelOwner(null); setEdit(null); toast(n ? `Owner deleted. ${n} asset${n === 1 ? "" : "s"} moved to Personal.` : "Owner deleted.");
-        }}>
-          {count(delOwner.id)
-            ? <><b>{count(delOwner.id)} asset{count(delOwner.id) === 1 ? "" : "s"}</b> will move to Personal{data.owners.find((o) => o.id === "me")?.in_net_worth ? " and count in your net worth" : ""}. Their ownership % stays the same.</>
-            : <>No assets belong to “{delOwner.name}”.</>}
-        </Confirm>
-      )}
-    </div>
-  );
-}

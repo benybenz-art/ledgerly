@@ -31,7 +31,7 @@ async function migrate() {
 
 export async function loadAll(): Promise<Data> {
   const b = await backend();
-  const [cats, types, fields, assets, fvs, vals, rates, atts, sets, owners, pols, pas, rems, rlog, pays, coown, terms] = await Promise.all([
+  const [cats, types, fields, assets, fvs, vals, rates, atts, sets, owners, pols, pas, rems, rlog, pays, coown, terms, holds, ovals] = await Promise.all([
     b.query("SELECT * FROM categories ORDER BY sort, name"),
     b.query("SELECT * FROM asset_types ORDER BY sort, name"),
     b.query("SELECT * FROM field_defs ORDER BY sort, label"),
@@ -49,6 +49,8 @@ export async function loadAll(): Promise<Data> {
     b.query("SELECT * FROM loan_payments ORDER BY date"),
     b.query("SELECT * FROM asset_coowners ORDER BY sort, name"),
     b.query("SELECT * FROM deposit_terms ORDER BY start_date"),
+    b.query("SELECT * FROM holdings ORDER BY sort"),
+    b.query("SELECT * FROM owner_values ORDER BY date"),
   ]);
   const settings: any = {};
   for (const s of sets) settings[s.key] = JSON.parse(s.value);
@@ -69,10 +71,13 @@ export async function loadAll(): Promise<Data> {
     loanPayments: {},
     depositTerms: {},
     coOwners: {},
+    holdings: holds as any,
+    ownerValues: {},
     settings: settings as Settings,
   };
   for (const p of pays) (data.loanPayments[p.asset_id] ??= []).push(p as any);
   for (const t of terms) (data.depositTerms[t.asset_id] ??= []).push(t as any);
+  for (const v of ovals) (data.ownerValues![v.owner_id] ??= []).push(v as any);
   for (const c of coown) (data.coOwners[c.asset_id] ??= []).push(c as any);
   for (const f of fvs) (data.fieldValues[f.asset_id] ??= {})[f.field_id] = f.value;
   for (const v of vals) (data.valuations[v.asset_id] ??= []).push(v as Valuation);
@@ -153,10 +158,10 @@ export async function saveBatch(stmts: Stmt[]) {
 }
 
 /** Replace an asset's co-owner list. */
-export function coOwnersStmts(assetId: string, list: { name: string; share: number }[]): Stmt[] {
+export function coOwnersStmts(assetId: string, list: { name: string; share: number; owner_id?: string | null }[]): Stmt[] {
   return [
     { sql: "DELETE FROM asset_coowners WHERE asset_id=?", params: [assetId] },
-    ...list.map((c, i) => ({ sql: "INSERT INTO asset_coowners (id, asset_id, name, share, sort) VALUES (?,?,?,?,?)", params: [uid(), assetId, c.name.trim(), c.share, i] as Param[] })),
+    ...list.map((c, i) => ({ sql: "INSERT INTO asset_coowners (id, asset_id, name, share, sort, owner_id) VALUES (?,?,?,?,?,?)", params: [uid(), assetId, c.name.trim(), c.share, i, c.owner_id ?? null] as Param[] })),
   ];
 }
 
@@ -167,6 +172,31 @@ export function ownerUpsert(o: Owner): Stmt {
           ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind, in_net_worth=excluded.in_net_worth, sort=excluded.sort`,
     params: [o.id, o.name, o.kind, o.in_net_worth, o.sort],
   };
+}
+
+/** Replace who owns a corporation (people or other corporations, with %). */
+export function holdersStmts(companyId: string, list: { holder_id: string; share: number }[]): Stmt[] {
+  return [
+    { sql: "DELETE FROM holdings WHERE company_id=?", params: [companyId] },
+    ...list.map((h, i) => ({ sql: "INSERT INTO holdings (id, company_id, holder_id, share, sort) VALUES (?,?,?,?,?)", params: [uid(), companyId, h.holder_id, h.share, i] as Param[] })),
+  ];
+}
+/** Replace the typed-in values of a corporation. */
+export function ownerValuesStmts(ownerId: string, list: { date: string; amount: number; note?: string | null }[]): Stmt[] {
+  return [
+    { sql: "DELETE FROM owner_values WHERE owner_id=?", params: [ownerId] },
+    ...list.map((v) => ({ sql: "INSERT INTO owner_values (id, owner_id, date, amount, note) VALUES (?,?,?,?,?)", params: [uid(), ownerId, v.date, v.amount, v.note ?? null] as Param[] })),
+  ];
+}
+/** Delete an owner: its assets move to Personal, links and holdings go. */
+export function ownerDeleteStmts(id: string): Stmt[] {
+  return [
+    { sql: "UPDATE assets SET owner_id=NULL WHERE owner_id=?", params: [id] },
+    { sql: "UPDATE asset_coowners SET owner_id=NULL WHERE owner_id=?", params: [id] },
+    { sql: "DELETE FROM holdings WHERE company_id=? OR holder_id=?", params: [id, id] },
+    { sql: "DELETE FROM owner_values WHERE owner_id=?", params: [id] },
+    { sql: "DELETE FROM owners WHERE id=?", params: [id] },
+  ];
 }
 
 // ---------- insurance policies ----------

@@ -19,6 +19,7 @@ import { staleInfo, ageLabel, limitLabel, snoozeStmt, ownLimitStmt } from "../li
 import { addMonths } from "../lib/reminders";
 import { isTimeDeposit } from "../lib/progress";
 import { ownerOf, shareOf, shareLabel } from "../lib/valuation";
+import { weightOf } from "../lib/ownership";
 
 export default function AssetDetail({ id, open }: { id: string; open?: "edit" | "value" }) {
   const { data, asOf, go, reload, toast } = useApp();
@@ -133,7 +134,8 @@ export default function AssetDetail({ id, open }: { id: string; open?: "edit" | 
               ["ID", a.code],
               ["Owner", data.owners.length > 1 || shareOf(a) < 1 ? `${ownerOf(data, a)?.name ?? "Personal"}${shareOf(a) < 1 ? ` · ${shareLabel(shareOf(a) * 100)} share` : ""}` : null],
               ["Co-owners", (data.coOwners[a.id] ?? []).length ? (data.coOwners[a.id] ?? []).map((c) => `${c.name} ${shareLabel(c.share)}`).join(" · ") : null],
-              ["Your share of value", shareOf(a) < 1 && v.amount != null ? `${money(v.amount * shareOf(a), a.currency)} (${shareLabel(shareOf(a) * 100)} of ${money(v.amount, a.currency)})` : null],
+              [(a.owner_id || "me") === "me" ? "Your share of value" : "Owner's share of value", shareOf(a) < 1 && v.amount != null ? `${money(v.amount * shareOf(a), a.currency)} (${shareLabel(shareOf(a) * 100)} of ${money(v.amount, a.currency)})` : null],
+              ["Yours through owners", (a.owner_id || "me") !== "me" && v.amount != null ? (() => { const w = weightOf(data, "me", a.id, asOf); return w > 0 ? `${money(v.amount * w, a.currency)} (${shareLabel(w * 100)})` : "None: you don't own a share of this owner"; })() : null],
               ["Category", cat?.name],
               ["Type", typeOf(data, a)?.name],
               [cat?.institution_label ?? "Institution", a.institution],

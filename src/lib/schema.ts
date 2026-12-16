@@ -211,6 +211,22 @@ export const MIGRATIONS: { version: number; sql: string[] }[] = [
       `UPDATE categories SET stale_months=12 WHERE id='property'`,
     ],
   },
+  {
+    // Look-through ownership. Owners that counted in your net worth become "you own 100%" of them,
+    // so every total stays the same after the update.
+    version: 9,
+    sql: [
+      `CREATE TABLE IF NOT EXISTS holdings (
+        id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES owners(id) ON DELETE CASCADE,
+        holder_id TEXT NOT NULL REFERENCES owners(id) ON DELETE CASCADE, share REAL NOT NULL, sort INTEGER NOT NULL DEFAULT 0)`,
+      `CREATE TABLE IF NOT EXISTS owner_values (
+        id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES owners(id) ON DELETE CASCADE,
+        date TEXT NOT NULL, amount REAL NOT NULL, note TEXT)`,
+      `ALTER TABLE asset_coowners ADD COLUMN owner_id TEXT REFERENCES owners(id) ON DELETE SET NULL`,
+      `UPDATE owners SET kind='other' WHERE id<>'me' AND kind='personal' AND in_net_worth=1`,
+      `INSERT OR IGNORE INTO holdings (id, company_id, holder_id, share, sort) SELECT 'h-' || id, id, 'me', 100, 0 FROM owners WHERE id<>'me' AND in_net_worth=1`,
+    ],
+  },
 ];
 
 export function slug(s: string) {
