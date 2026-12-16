@@ -8,6 +8,7 @@ import { Icon } from "../components/Icon";
 import { AssetIcon, Modal, MoneyInput, parseMoney, toTyping, formatTyping, catOf, typeOf } from "../components/ui";
 import { saveBatch, valuationUpsert, rateUpsert, updateValuation, deleteValuation } from "../lib/repo";
 import { fetchRate } from "../lib/rates";
+import { fetchPrices, tickerAndQty, type PriceFill, type PriceSkip } from "../lib/prices";
 import { friendlyError } from "../lib/db";
 import type { Asset, Data } from "../lib/types";
 import { symbolOf } from "../lib/currencies";
@@ -147,6 +148,29 @@ export default function UpdateValues() {
     }
   };
 
+  // Get prices: stocks, ETFs and coins that have a ticker in their details.
+  const priced = useMemo(() => active.filter((a) => tickerAndQty(data, a).ticker), [active, data]);
+  const [prices, setPrices] = useState<{ busy: string | null; fills: PriceFill[]; skips: PriceSkip[] } | null>(null);
+  const getPrices = async () => {
+    if (!data.settings.fetch_prices) {
+      toast("Online prices are off. Turn them on in Settings → Currencies & rates.", "error");
+      return;
+    }
+    setPrices({ busy: "Looking up prices…", fills: [], skips: [] });
+    const r = await fetchPrices(data, priced, stmtDate, (d, t) => setPrices((p) => p && { ...p, busy: `Looking up prices… ${d} of ${t}` }));
+    setPrices({ busy: null, ...r });
+  };
+  const usePrices = () => {
+    if (!prices) return;
+    setEntries((e) => {
+      const n = { ...e };
+      for (const f of prices.fills) n[f.asset.id] = { amount: formatTyping(String(f.amount)), date: e[f.asset.id]?.date ?? null, note: f.note };
+      return n;
+    });
+    toast(`Filled ${prices.fills.length} value${prices.fills.length === 1 ? "" : "s"} from prices. Check them, then Review & save.`);
+    setPrices(null);
+  };
+
   const changes = active.filter((a) => isDone(a.id));
   const save = async () => {
     setBusy(true);
@@ -239,7 +263,8 @@ export default function UpdateValues() {
               ))}
               {institutions.map(([i, n]) => <button key={i} className={"filter" + (filter === "inst:" + i ? " on" : "")} onClick={() => setFilter(filter === "inst:" + i ? "all" : "inst:" + i)}>{i} · {n}</button>)}
               {foreign.map((c) => <button key={c} className={"filter" + (filter === "cur:" + c ? " on" : "")} onClick={() => setFilter(filter === "cur:" + c ? "all" : "cur:" + c)}>{c}</button>)}
-              <button className="pill" style={{ marginLeft: "auto", padding: "5px 11px", fontSize: 12.5 }} title="Paste Asset IDs and values copied from Excel" onClick={() => setPaste({ text: "", startId: sel })}><Icon name="copy" size={13} /> Paste from Excel</button>
+              {priced.length > 0 && <button className="pill" style={{ marginLeft: "auto", padding: "5px 11px", fontSize: 12.5 }} title={`Look up the closing price of ${priced.length} stock${priced.length === 1 ? "" : "s"} and coins on ${fmtDate(stmtDate)}`} onClick={getPrices}><Icon name="trend" size={13} /> Get prices · {priced.length}</button>}
+              <button className="pill" style={{ marginLeft: priced.length ? 0 : "auto", padding: "5px 11px", fontSize: 12.5 }} title="Paste Asset IDs and values copied from Excel" onClick={() => setPaste({ text: "", startId: sel })}><Icon name="copy" size={13} /> Paste from Excel</button>
             </div>
           </div>
           <div style={{ display: "flex", gap: 12, padding: "6px 16px", fontSize: 11, fontWeight: 600, color: "#9CA3AF", textTransform: "uppercase", letterSpacing: ".05em", borderTop: "1px solid #F1F2F4" }}>
@@ -264,6 +289,27 @@ export default function UpdateValues() {
             setPaste(null);
             toast(`Filled in ${items.length} value${items.length === 1 ? "" : "s"}. Check them, then Review & save.`);
           }} />
+      )}
+      {prices && (
+        <Modal title={`Prices for ${fmtDate(stmtDate)}`} onClose={() => !prices.busy && setPrices(null)} wide>
+          {prices.busy ? <div className="mut" style={{ padding: "20px 0" }}>{prices.busy}</div> : <>
+            {prices.fills.length > 0 && (
+              <table className="tbl"><thead><tr><th>Asset</th><th>Quantity × price</th><th className="num">New value</th><th className="num">Last value</th></tr></thead><tbody>
+                {prices.fills.map((f) => {
+                  const last = latestOnOrBefore(data.valuations[f.asset.id], stmtDate);
+                  return <tr key={f.asset.id}><td style={{ fontWeight: 600 }}>{f.asset.name}</td><td className="mut">{f.note}</td><td className="num" style={{ fontWeight: 600 }}>{money(f.amount, f.asset.currency)}</td><td className="num mut">{last ? money(last.amount, f.asset.currency) : "—"}</td></tr>;
+                })}
+              </tbody></table>
+            )}
+            {prices.skips.length > 0 && <div style={{ marginTop: 12 }}><div className="lbl" style={{ marginBottom: 4 }}>Not filled</div>{prices.skips.map((x) => <div key={x.asset.id} style={{ fontSize: 13, marginBottom: 3 }}><b style={{ fontWeight: 600 }}>{x.asset.name}</b>: <span className="mut">{x.reason}</span></div>)}</div>}
+            {!prices.fills.length && !prices.skips.length && <div className="mut">Nothing to look up.</div>}
+            <div className="mut" style={{ fontSize: 12, marginTop: 10 }}>Prices are the last close on or before the statement date. Only the tickers and the date were sent.</div>
+            <div className="modal-foot">
+              <button className="pill" onClick={() => setPrices(null)}>Cancel</button>
+              <button className="btn" disabled={!prices.fills.length} onClick={usePrices}>Use {prices.fills.length} value{prices.fills.length === 1 ? "" : "s"}</button>
+            </div>
+          </>}
+        </Modal>
       )}
       {review && (
         <Modal title={`Save values for ${fmtDate(stmtDate)}?`} onClose={() => setReview(false)} wide>

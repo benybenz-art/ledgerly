@@ -54,6 +54,8 @@ export interface Settings {
   auto_lock_minutes: number;
   backup_folder: string | null;
   fetch_rates: boolean;
+  /** Allow "Get prices" (stocks via Yahoo Finance, crypto via Coinbase); only tickers and dates are sent. */
+  fetch_prices?: boolean;
   stale_days: number;
   change_warning_pct: number;
   assistant_email?: string | null;

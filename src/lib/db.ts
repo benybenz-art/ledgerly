@@ -50,6 +50,8 @@ export interface Backend {
   onCapture(cb: (e: CaptureEvent) => void): Promise<() => void>;
   /** Open a mailto: link in the person's mail app. */
   openMail(url: string): Promise<void>;
+  /** Price lookup through the app (lib/prices.ts); returns the service's answer as text. */
+  priceFetch(source: "yahoo" | "coinbase", symbol: string, date: string, latest: boolean): Promise<string>;
   backupNow(folder?: string | null): Promise<BackupResult>;
   /** A kept copy made just before a database update to `version`. */
   backupBeforeUpdate(version: number): Promise<string>;
@@ -99,6 +101,7 @@ async function tauriBackend(): Promise<Backend> {
     filesStatus: (deep = false) => invoke("files_status", { deep }),
     filesGc: () => invoke("files_gc"),
     openMail: (url) => invoke("open_mail", { url }),
+    priceFetch: (source, symbol, date, latest) => invoke("price_fetch", { source, symbol, date, latest }),
     quickStatus: () => invoke("quick_unlock_status"),
     quickSet: (enabled) => invoke("quick_unlock_set", { enabled }),
     quickUnlock: () => invoke("vault_quick_unlock"),
@@ -201,6 +204,14 @@ async function browserBackend(): Promise<Backend> {
     filesGc: async () => {
       need().run("DELETE FROM attachments WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', '-30 days')");
       return 0;
+    },
+    priceFetch: async (source, symbol, date, latest) => {
+      // Browser preview: try directly (Coinbase allows it; Yahoo doesn't, so stocks work only in the desktop app).
+      const { priceUrl } = await import("./prices");
+      const r = await fetch(priceUrl(source, symbol, date, latest));
+      if (r.status === 404) throw new Error(`No price found for ${symbol}. Check the ticker.`);
+      if (!r.ok) throw new Error(`The price service answered ${r.status}.`);
+      return r.text();
     },
     openMail: async (url) => {
       window.location.href = url;
