@@ -23,6 +23,7 @@ use tauri::{Manager, State};
 mod files;
 use files::{FileKeys, FILES_DIR, FOLDER_FILES_DIR};
 pub mod capture;
+mod prices;
 use std::sync::Arc;
 use tauri::Emitter;
 
@@ -881,6 +882,14 @@ fn file_write(path: String, data_b64: String) -> CmdResult<()> {
     fs::write(path, bytes).map_err(err)
 }
 
+/// Look up a stock or crypto price online (see prices.rs). Only the symbol and date are sent.
+#[tauri::command]
+async fn price_fetch(source: String, symbol: String, date: String, latest: bool) -> CmdResult<String> {
+    tauri::async_runtime::spawn_blocking(move || prices::fetch(&source, &symbol, &date, latest))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Open a prepared email in the person's own mail app. Only mailto: links are accepted.
 #[tauri::command]
 fn open_mail(url: String) -> CmdResult<()> {
@@ -932,6 +941,7 @@ pub fn run() {
             capture_stop,
             capture_status,
             open_mail,
+            price_fetch,
             backup_now,
             backup_before_update,
             backup_save,

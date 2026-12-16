@@ -72,7 +72,17 @@ function Currencies() {
           <input type="checkbox" style={{ marginTop: 4 }} checked={data.settings.fetch_rates} onChange={async (e) => { await saveSetting("fetch_rates", e.target.checked); await reload(); }} />
           <div style={{ fontSize: 13.5, lineHeight: 1.6 }}>
             Allow the <b>Fetch</b> button on Update values to look up an exchange rate from <b>frankfurter.dev</b> (central bank reference rates).
-            <div className="mut" style={{ fontSize: 12.5 }}>Only the date and the currency codes are sent, for example "USD to PHP on 2026-09-30". None of your assets or amounts leave this computer. Off by default; when off, Ledgerly makes no internet connections at all.</div>
+            <div className="mut" style={{ fontSize: 12.5 }}>Only the date and the currency codes are sent, for example "USD to PHP on 2026-09-30". None of your assets or amounts leave this computer. Off by default. With this and online prices both off, Ledgerly makes no internet connections at all.</div>
+          </div>
+        </div>
+      </div>
+      <div className="card">
+        <h3>Online stock and crypto prices</h3>
+        <div style={{ display: "flex", gap: 14, alignItems: "flex-start", marginTop: 10 }}>
+          <input type="checkbox" style={{ marginTop: 4 }} checked={!!data.settings.fetch_prices} onChange={async (e) => { await saveSetting("fetch_prices", e.target.checked); await reload(); }} />
+          <div style={{ fontSize: 13.5, lineHeight: 1.6 }}>
+            Allow the <b>Get prices</b> button on Update values to look up the closing price of each stock, ETF and coin that has a ticker and a quantity in its details. Stocks and ETFs come from <b>Yahoo Finance</b> (PSE tickers like JFC become JFC.PS; US tickers stay as they are). BTC, ETH and other coins come from <b>Coinbase</b>.
+            <div className="mut" style={{ fontSize: 12.5 }}>Only the ticker and the date are sent, for example "JFC.PS on 2026-12-16". Your quantities, amounts and account details stay on this computer. Off by default. Yahoo's price data isn't an official, documented service, so it may change or stop working.</div>
           </div>
         </div>
       </div>
