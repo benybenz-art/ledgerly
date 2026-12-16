@@ -221,7 +221,7 @@ export default function App() {
     <AppCtx.Provider value={{ data, reload, asOf, setAsOf, hidden, setHidden, go: setRoute, back, route, toast, lock, isDesktop }}>
       <div className="app">
         <aside className="side">
-          <div className="brand"><div className="logo"><Icon name="trend" size={18} color="#fff" stroke={2.2} /></div>Ledgerly</div>
+          <div className="brand"><div className="logo"><Icon name="trend" size={18} color="#fff" stroke={2.2} /></div>Ledgerly<span className="ver">v{__APP_VERSION__}</span></div>
           {nav.map(([n, i, label]) => (
             <button key={n} className={"nav" + (active === n ? " on" : "")} onClick={() => setRoute({ name: n } as Route)}>
               <Icon name={i} />{label}

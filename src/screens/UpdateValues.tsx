@@ -2,7 +2,7 @@ import { staleList } from "../lib/stale";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "../lib/store";
 import { valueOf, totalsOn, latestOnOrBefore, isLiability } from "../lib/valuation";
-import { money, fmtDate, endOfMonth, today, uid } from "../lib/format";
+import { money, fmtDate, today, uid } from "../lib/format";
 import { matches } from "../lib/search";
 import { Icon } from "../components/Icon";
 import { AssetIcon, Modal, MoneyInput, parseMoney, toTyping, formatTyping, catOf, typeOf } from "../components/ui";
@@ -15,18 +15,11 @@ import PasteDialog from "./PasteDialog";
 
 interface Entry { amount: string; date: string | null; note: string }
 
-function defaultStatementDate() {
-  const t = today();
-  const d = new Date(t + "T00:00:00Z");
-  if (d.getUTCDate() >= 25) return endOfMonth(t);
-  d.setUTCDate(0); // last day of previous month
-  return d.toISOString().slice(0, 10);
-}
 
 export default function UpdateValues() {
   const { data, reload, toast, go, setAsOf } = useApp();
   const base = data.settings.base_currency;
-  const [stmtDate, setStmtDate] = useState(defaultStatementDate());
+  const [stmtDate, setStmtDate] = useState(today());
   const [entries, setEntries] = useState<Record<string, Entry>>({});
   const [rates, setRates] = useState<Record<string, string>>({});
   const [q, setQ] = useState("");
