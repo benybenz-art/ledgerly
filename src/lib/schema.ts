@@ -227,6 +227,17 @@ export const MIGRATIONS: { version: number; sql: string[] }[] = [
       `INSERT OR IGNORE INTO holdings (id, company_id, holder_id, share, sort) SELECT 'h-' || id, id, 'me', 100, 0 FROM owners WHERE id<>'me' AND in_net_worth=1`,
     ],
   },
+  {
+    // Income & costs per asset (rent, dividends, dues, tax, repairs…), and which property a loan secures.
+    version: 10,
+    sql: [
+      `CREATE TABLE IF NOT EXISTS income (
+        id TEXT PRIMARY KEY, asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+        date TEXT NOT NULL, kind TEXT NOT NULL, amount REAL NOT NULL, note TEXT)`,
+      `CREATE INDEX IF NOT EXISTS income_asset ON income(asset_id)`,
+      `ALTER TABLE assets ADD COLUMN secures_id TEXT REFERENCES assets(id) ON DELETE SET NULL`,
+    ],
+  },
 ];
 
 export function slug(s: string) {

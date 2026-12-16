@@ -8,10 +8,11 @@ import { exportWorkbook } from "../lib/excel";
 import { saveBytes } from "../lib/files";
 import WhatChanged from "./WhatChanged";
 import OwnersReport from "./OwnersReport";
+import IncomeReport from "./IncomeReport";
 
-export default function Reports({ view: initialView, month }: { view?: "changes" | "owners"; month?: string } = {}) {
+export default function Reports({ view: initialView, month }: { view?: "changes" | "owners" | "income"; month?: string } = {}) {
   const { data, asOf, setAsOf, toast, go } = useApp();
-  const [view, setView] = useState<"position" | "changes" | "owners">(initialView ?? "position");
+  const [view, setView] = useState<"position" | "changes" | "owners" | "income">(initialView ?? "position");
   const base = data.settings.base_currency;
   const dates = allDates(data);
   const [cmp, setCmp] = useState<string>(() => {
@@ -33,17 +34,18 @@ export default function Reports({ view: initialView, month }: { view?: "changes"
   return (
     <>
       <div className="top">
-        <div><h1>Reports</h1><div className="sub">{view === "changes" ? "What changed in a month, and why." : view === "owners" ? "What each corporation and each person is worth." : "Your position on any date, compared with another date."}</div></div>
+        <div><h1>Reports</h1><div className="sub">{view === "changes" ? "What changed in a month, and why." : view === "owners" ? "What each corporation and each person is worth." : view === "income" ? "Income, costs, loan interest and gains for a year." : "Your position on any date, compared with another date."}</div></div>
         <div className="sp" />
         <div className="seg">
           <button className={view === "position" ? "on" : ""} onClick={() => setView("position")}>Position</button>
           <button className={view === "changes" ? "on" : ""} onClick={() => setView("changes")}>What changed</button>
+          <button className={view === "income" ? "on" : ""} onClick={() => setView("income")}>Income &amp; gains</button>
           <button className={view === "owners" ? "on" : ""} onClick={() => setView("owners")}>Owners</button>
         </div>
         <button className="pill" onClick={() => window.print()}><Icon name="file" size={15} /> Print / PDF</button>
         <button className="btn" onClick={doExport}><Icon name="download" size={16} color="#fff" /> Export to Excel</button>
       </div>
-      {view === "owners" ? <OwnersReport /> : view === "changes" ? <WhatChanged month={month} /> : <>
+      {view === "income" ? <IncomeReport /> : view === "owners" ? <OwnersReport /> : view === "changes" ? <WhatChanged month={month} /> : <>
       <div className="card" style={{ display: "flex", gap: 28, alignItems: "center", flexWrap: "wrap" }}>
         <div className="field"><label>As of</label><input className="input" type="date" value={asOf} onChange={(e) => e.target.value && setAsOf(e.target.value)} /></div>
         <div className="field"><label>Compare with</label>

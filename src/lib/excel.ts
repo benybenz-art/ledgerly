@@ -8,6 +8,7 @@ import type { Stmt } from "./db";
 import { valueOf, totalsOn, isLiability, ownerOf, ownerBreakdown, shareLabel } from "./valuation";
 import { assetUpsertStmts, valuationUpsert, rateUpsert, coOwnersStmts } from "./repo";
 import { parseShare } from "./valuation";
+import { kindOf, signed } from "./income";
 import { slug } from "./schema";
 import { uid } from "./format";
 
@@ -562,6 +563,19 @@ export async function exportWorkbook(data: Data, asOf: string): Promise<Uint8Arr
     }
     for (const c of [4, 5, 6, 7]) os.getColumn(c).numFmt = money;
     os.getColumn(8).numFmt = "yyyy-mm-dd";
+  }
+
+  // Income & costs (for your records)
+  const incLines = Object.values(data.income ?? {}).flat().sort((x, y) => x.date.localeCompare(y.date));
+  if (incLines.length) {
+    const is = wb.addWorksheet("Income & Costs");
+    is.columns = [{ header: "Date", width: 12 }, { header: "Asset ID", width: 10 }, { header: "Asset", width: 30 }, { header: "Kind", width: 22 }, { header: "Amount (+ income, − cost)", width: 22 }, { header: "Currency", width: 9 }, { header: "Note", width: 30 }];
+    head(is);
+    for (const x of incLines) {
+      const a = data.assets.find((y) => y.id === x.asset_id);
+      is.addRow([new Date(x.date), a?.code ?? "", a?.name ?? "", kindOf(x.kind).label, signed(x), a?.currency ?? "", x.note]);
+    }
+    is.getColumn(1).numFmt = "yyyy-mm-dd"; is.getColumn(5).numFmt = money;
   }
 
   // Insurance, reminders, loan payments (for your records; import reads only assets, values and rates)
