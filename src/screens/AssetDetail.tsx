@@ -172,9 +172,9 @@ export default function AssetDetail({ id, open }: { id: string; open?: "edit" | 
 }
 
 function ValuationEditor({ assetId, currency, entry, onClose }: { assetId: string; currency: string; entry: Valuation | null; onClose: () => void }) {
-    const { data, asOf, reload, toast } = useApp();
+    const { data, reload, toast } = useApp();
     const [amt, setAmt] = useState(toTyping(entry?.amount));
-    const [date, setDate] = useState(entry?.date ?? (asOf > today() ? today() : asOf));
+    const [date, setDate] = useState(entry?.date ?? today());
     const [note, setNote] = useState(entry?.note ?? "");
     const [err, setErr] = useState("");
     const exists = (data.valuations[assetId] ?? []).find((x) => x.date === date && x.id !== entry?.id);
