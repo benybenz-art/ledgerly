@@ -10,7 +10,8 @@
 // total ₱21,600 = 591,600 − 570,000.
 
 import type { Asset, Data } from "./types";
-import { valueOf, totalsOn, countsInNetWorth, isLiability, shareOf } from "./valuation";
+import { valueOf, totalsOn, isLiability } from "./valuation";
+import { lookThrough, ME } from "./ownership";
 
 export type PartKey = "value" | "fx" | "added" | "closed" | "loans";
 
@@ -59,11 +60,17 @@ export function changeBetween(data: Data, start: string, end: string, month = en
   const movers: Mover[] = [];
   const carried: Asset[] = [];
   const missing = new Set<string>();
+  // Your part of each asset (directly or through corporations), on each date.
+  const lookS = lookThrough(data, ME, start), lookE = lookThrough(data, ME, end);
   for (const a of data.assets) {
-    if (!countsInNetWorth(data, a)) continue;
-    const s = valueOf(data, a, start), e = valueOf(data, a, end);
+    const ws = lookS.weights.get(a.id) ?? 0, we = lookE.weights.get(a.id) ?? 0;
+    if (!(ws > 0) && !(we > 0)) continue;
+    const s0 = valueOf(data, a, start), e0 = valueOf(data, a, end);
+    // A part that is 0 on one date counts as "not there" on that date.
+    const s = ws > 0 ? s0 : { ...s0, amount: null, base: null };
+    const e = we > 0 ? e0 : { ...e0, amount: null, base: null };
     const sign = isLiability(data, a) ? -1 : 1;
-    const k = shareOf(a) * sign;
+    const k = we * sign;
     const has = (v: typeof s) => v.amount != null && v.base != null;
     if ((s.amount != null && s.base == null) || (e.amount != null && e.base == null)) missing.add(a.currency);
     if (!has(s) && !has(e)) continue;
@@ -74,20 +81,23 @@ export function changeBetween(data: Data, start: string, end: string, month = en
       continue;
     }
     if (!has(e)) {
-      const amt = -s.base! * k;
+      const amt = -s.base! * ws * sign;
       parts.closed += amt;
       movers.push({ a, amount: amt, kind: "closed", fx: 0 });
       continue;
     }
-    const valueEff = (e.amount! - s.amount!) * s.rate! * k;
     const fxEff = e.amount! * (e.rate! - s.rate!) * k;
+    const valueEff = (e.base! * we - s.base! * ws) * sign - fxEff; // = (end − start amount) × start rate × share when the share is unchanged
     if (sign < 0) parts.loans += valueEff; else parts.value += valueEff;
     parts.fx += fxEff;
     if (valueEff || fxEff) movers.push({ a, amount: valueEff + fxEff, kind: "value", fx: fxEff });
     if (!e.valuedOn || e.valuedOn <= start) carried.push(a);
   }
-  const nwStart = totalsOn(data, start).netWorth;
-  const nwEnd = totalsOn(data, end).netWorth;
+  const tS = totalsOn(data, start), tE = totalsOn(data, end);
+  // Corporations counted at a typed-in value: their change is a value change.
+  parts.value += tE.typed.reduce((x, y) => x + y.amount, 0) - tS.typed.reduce((x, y) => x + y.amount, 0);
+  const nwStart = tS.netWorth;
+  const nwEnd = tE.netWorth;
   const change = nwEnd - nwStart;
   movers.sort((x, y) => Math.abs(y.amount) - Math.abs(x.amount));
   return { month, start, end, nwStart, nwEnd, change, pct: nwStart ? (change / Math.abs(nwStart)) * 100 : null, parts, movers, carried, missingRates: [...missing] };

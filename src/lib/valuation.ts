@@ -7,6 +7,7 @@
 //    else the fallback rate in Settings;
 //  - liabilities subtract from net worth.
 import type { Asset, Data, Valuation } from "./types";
+import { lookThrough, typedValue, ME } from "./ownership";
 
 export type Status = "valued" | "carried" | "no_value" | "not_acquired" | "closed";
 
@@ -87,37 +88,42 @@ export function shareLabel(pct: number) {
   return `${Math.round(pct * 100) / 100}%`;
 }
 
-/** Whether an asset counts in net worth: owners can be shown separately (for example a corporation). */
-export function countsInNetWorth(data: Data, a: Asset) {
-  const o = ownerOf(data, a);
-  return !o || !!o.in_net_worth;
+/** Whether any part of an asset counts in your net worth (directly or through corporations you hold). */
+export function countsInNetWorth(data: Data, a: Asset, date = "9999-12-31") {
+  return (lookThrough(data, ME, date).weights.get(a.id) ?? 0) > 0;
 }
 
 export interface TotalsOptions {
-  /** Include owners that are set to be kept out of net worth. */
+  /** Every asset at its owner's share, whoever the owner is (no look-through). */
   allOwners?: boolean;
-  /** Count full values instead of the ownership share. */
+  /** Count full values instead of the ownership share (with allOwners). */
   fullValue?: boolean;
+  /** Whose totals: an owner id (default you). People and corporations both work. */
+  owner?: string;
 }
 
 export interface Totals {
   assets: number; liabilities: number; netWorth: number;
   byCategory: Record<string, number>; byType: Record<string, number>; byCurrency: Record<string, number>; byOwner: Record<string, number>;
+  /** Corporations counted at a typed-in value (their assets aren't in the other breakdowns): your part of each. */
+  typed: { id: string; amount: number }[];
   counted: number; missingRates: string[];
 }
 
 export function totalsOn(data: Data, date: string, filter?: (a: Asset) => boolean, opts: TotalsOptions = {}): Totals {
-  const t: Totals = { assets: 0, liabilities: 0, netWorth: 0, byCategory: {}, byType: {}, byCurrency: {}, byOwner: {}, counted: 0, missingRates: [] };
+  const t: Totals = { assets: 0, liabilities: 0, netWorth: 0, byCategory: {}, byType: {}, byCurrency: {}, byOwner: {}, typed: [], counted: 0, missingRates: [] };
+  const look = opts.allOwners ? null : lookThrough(data, opts.owner ?? ME, date);
   for (const a of data.assets) {
     if (filter && !filter(a)) continue;
-    if (!opts.allOwners && !countsInNetWorth(data, a)) continue;
+    const w = look ? look.weights.get(a.id) ?? 0 : opts.fullValue ? 1 : shareOf(a);
+    if (!(w > 0)) continue;
     const v = valueOf(data, a, date);
     if (v.amount == null) continue;
     if (v.base == null) {
       if (!t.missingRates.includes(a.currency)) t.missingRates.push(a.currency);
       continue;
     }
-    const amt = opts.fullValue ? v.base : v.base * shareOf(a);
+    const amt = v.base * w;
     t.counted++;
     const owner = a.owner_id || "me";
     if (isLiability(data, a)) {
@@ -132,8 +138,23 @@ export function totalsOn(data: Data, date: string, filter?: (a: Asset) => boolea
     }
     t.byCategory[a.category_id] = (t.byCategory[a.category_id] ?? 0) + amt;
   }
+  if (look && !filter) {
+    for (const [id, f] of look.typed) {
+      const amt = typedValue(data, id, date)!.amount * f;
+      t.typed.push({ id, amount: amt });
+      if (amt >= 0) t.assets += amt; else t.liabilities -= amt;
+      t.byOwner[id] = (t.byOwner[id] ?? 0) + amt;
+    }
+  }
   t.netWorth = t.assets - t.liabilities;
   return t;
+}
+
+/** A corporation's (or any owner's) value on a date: the typed value if one applies, else from its assets. */
+export function ownerValueOn(data: Data, ownerId: string, date: string) {
+  const typed = ownerId === ME ? null : typedValue(data, ownerId, date);
+  const t = totalsOn(data, date, undefined, { owner: ownerId });
+  return { value: typed ? typed.amount : t.netWorth, computed: t.netWorth, typed, totals: t };
 }
 
 /** All dates that carry a valuation or a rate, ascending. */
@@ -159,4 +180,40 @@ export function series(data: Data, from: string | null, to: string, pick: (t: To
 /** Days between two ISO dates. */
 export function daysBetween(a: string, b: string) {
   return Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+}
+
+export interface OwnerBreakdown {
+  id: string;
+  /** Its own assets and liabilities (at its share), in the base currency. */
+  assets: number; liabilities: number;
+  /** Its % of other owners (corporations), at their value on the date. */
+  via: { id: string; share: number; value: number; amount: number }[];
+  /** From assets and holdings; `value` is the typed value instead when one applies. */
+  computed: number; value: number;
+  typed: import("./types").OwnerValue | null;
+}
+
+/** Where an owner's value comes from: its own assets and loans, plus its % of each corporation it holds. */
+export function ownerBreakdown(data: Data, id: string, date: string, memo: Map<string, OwnerBreakdown> = new Map(), path: string[] = []): OwnerBreakdown {
+  const hit = memo.get(id);
+  if (hit) return hit;
+  let assets = 0, liabilities = 0;
+  for (const a of data.assets) {
+    const holder = a.owner_id || ME;
+    let w = holder === id ? shareOf(a) : 0;
+    for (const c of data.coOwners?.[a.id] ?? []) if (c.owner_id === id && c.owner_id !== holder) w += c.share / 100;
+    if (!(w > 0)) continue;
+    const v = valueOf(data, a, date);
+    if (v.base == null) continue;
+    if (isLiability(data, a)) liabilities += v.base * w; else assets += v.base * w;
+  }
+  const via = path.includes(id) ? [] : (data.holdings ?? []).filter((h) => h.holder_id === id && h.share > 0).map((h) => {
+    const child = ownerBreakdown(data, h.company_id, date, memo, [...path, id]);
+    return { id: h.company_id, share: h.share, value: child.value, amount: (child.value * h.share) / 100 };
+  });
+  const computed = assets - liabilities + via.reduce((s, x) => s + x.amount, 0);
+  const typed = id === ME ? null : typedValue(data, id, date);
+  const out = { id, assets, liabilities, via, computed, value: typed ? typed.amount : computed, typed };
+  memo.set(id, out);
+  return out;
 }

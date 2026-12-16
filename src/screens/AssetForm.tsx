@@ -64,6 +64,12 @@ export default function AssetForm({ asset, categoryId, onClose, onSaved, startFr
     if (coActive.length && coYours <= 0.00001) return "The co-owners' shares add up to 100% or more. Your share must be more than 0.";
     return "";
   })();
+  // A co-owner whose name matches an owner in Settings → Owners is linked, so their total includes this share.
+  const linkOf = (name: string, assetOwner: string) => {
+    const o = data.owners.find((x) => x.name.trim().toLowerCase() === name.trim().toLowerCase());
+    return o && o.id !== assetOwner ? o.id : null;
+  };
+  const ownerLabel = (a.owner_id || "me") === "me" ? "Your" : `${data.owners.find((o) => o.id === a.owner_id)?.name ?? "Owner"}'s`;
   const [newType, setNewType] = useState<string | null>(null);
   const [codeText, setCodeText] = useState(asset?.code ?? "");
   const [codeTouched, setCodeTouched] = useState(!!asset);
@@ -129,7 +135,7 @@ export default function AssetForm({ asset, categoryId, onClose, onSaved, startFr
       const fvs: Record<string, string> = {};
       for (const f of fields) fvs[f.id] = fv[f.id] ?? "";
       await saveAsset(final, fvs);
-      await saveBatch(coOwnersStmts(final.id, coRows.flatMap((r, i) => (r.name.trim() ? [{ name: r.name, share: coParsed[i] as number }] : []))));
+      await saveBatch(coOwnersStmts(final.id, coRows.flatMap((r, i) => (r.name.trim() ? [{ name: r.name, share: coParsed[i] as number, owner_id: linkOf(r.name, final.owner_id || "me") }] : []))));
       const v = parseMoney(firstValue);
       if (!asset && v != null) await saveValuation(final.id, firstDate, v, null);
       if (!asset && attach?.rate && v != null) {
@@ -237,9 +243,9 @@ export default function AssetForm({ asset, categoryId, onClose, onSaved, startFr
           <select className="input" value={a.owner_id ?? "me"} onChange={(e) => setA((x) => ({ ...x, owner_id: e.target.value === "me" ? null : e.target.value }))}>
             {data.owners.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
           </select>
-          {data.owners.length < 2 && <span className="mut" style={{ fontSize: 12 }}>Add Joint or a corporation in Settings → Owners.</span>}
+          <span className="mut" style={{ fontSize: 12 }}>{data.owners.length < 2 ? "Add people and corporations in Settings → Owners." : "A corporation's assets count for the people who own it (Settings → Owners)."}</span>
         </div>
-        <div className="field"><label>Your share</label>
+        <div className="field"><label>{ownerLabel} share</label>
           {coActive.length ? (
             <div className="input" style={{ background: "#F4F4F5", display: "flex", alignItems: "center" }}>{coError ? "—" : shareLabel(coYours)}</div>
           ) : (
@@ -247,15 +253,16 @@ export default function AssetForm({ asset, categoryId, onClose, onSaved, startFr
           )}
           {coActive.length ? <span className="mut" style={{ fontSize: 12 }}>100% minus the co-owners below.</span>
             : shareText.trim() && !Number.isNaN(parseShare(shareText)) && parseShare(shareText) != null
-            ? <span className="mut" style={{ fontSize: 12 }}>Your share: {shareLabel(parseShare(shareText)!)}. Totals count only this part.</span>
+            ? <span className="mut" style={{ fontSize: 12 }}>{ownerLabel} share: {shareLabel(parseShare(shareText)!)}. Totals count only this part.</span>
             : shareText.trim() ? <span className="err" style={{ fontSize: 12 }}>Type a percent like 33.33 or a fraction like 1/3.</span>
-            : <span className="mut" style={{ fontSize: 12 }}>A percent (50) or a fraction (1/3). Totals count only your share.</span>}
+            : <span className="mut" style={{ fontSize: 12 }}>A percent (50) or a fraction (1/3). Totals count only this share.</span>}
         </div>
         <div className="field" style={{ gridColumn: "1 / -1" }}>
           <label>Co-owners (optional)</label>
+          <datalist id="owner-names">{data.owners.filter((o) => o.id !== (a.owner_id || "me")).map((o) => <option key={o.id} value={o.name} />)}</datalist>
           {coRows.map((r, i) => (
             <div key={i} style={{ display: "flex", gap: 8, marginBottom: 6 }}>
-              <input className="input" placeholder="Name, e.g. Ana Santos" value={r.name} onChange={(e) => setCoRows((rs) => rs.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
+              <input className="input" list="owner-names" placeholder="Name, e.g. Ana Santos" value={r.name} onChange={(e) => setCoRows((rs) => rs.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
               <input className="input" style={{ maxWidth: 130 }} inputMode="decimal" placeholder="Share, e.g. 1/3" value={r.text} onChange={(e) => setCoRows((rs) => rs.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))} />
               <button type="button" className="pill" title="Remove co-owner" onClick={() => setCoRows((rs) => rs.filter((_, j) => j !== i))}><Icon name="x" size={12} /></button>
             </div>
@@ -270,8 +277,8 @@ export default function AssetForm({ asset, categoryId, onClose, onSaved, startFr
             }}>+ Add co-owner</button>
             {coActive.length > 0 && (coError
               ? <span className="err" style={{ fontSize: 12 }}>{coError}</span>
-              : <span className="mut" style={{ fontSize: 12 }}>You {shareLabel(coYours)} {coRows.map((r, i) => r.name.trim() ? ` + ${r.name.trim()} ${shareLabel(coParsed[i] as number)}` : "").join("")} = 100%. Reports count only your share.</span>)}
-            {!coActive.length && <span className="mut" style={{ fontSize: 12 }}>For records only. Co-owners are not added to Settings → Owners.</span>}
+              : <span className="mut" style={{ fontSize: 12 }}>{ownerLabel === "Your" ? "You" : ownerLabel.slice(0, -2)} {shareLabel(coYours)} {coRows.map((r, i) => r.name.trim() ? ` + ${r.name.trim()}${linkOf(r.name, a.owner_id || "me") ? " (linked)" : ""} ${shareLabel(coParsed[i] as number)}` : "").join("")} = 100%.</span>)}
+            {!coActive.length && <span className="mut" style={{ fontSize: 12 }}>Pick a name from Settings → Owners to count their share in their total. Other names are kept for your records.</span>}
           </div>
         </div>
         <div className="field"><label>Acquired on (optional)</label><input className="input" type="date" value={a.acquired_on ?? ""} onChange={(e) => set("acquired_on", e.target.value)} /></div>

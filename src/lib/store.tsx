@@ -6,7 +6,7 @@ export type Route =
   | { name: "assets" }
   | { name: "asset"; id: string; open?: "edit" | "value" }
   | { name: "update" }
-  | { name: "reports"; view?: "changes"; month?: string }
+  | { name: "reports"; view?: "changes" | "owners"; month?: string }
   | { name: "settings"; tab?: string }
   | { name: "reminders" }
   | { name: "insurance"; id?: string };

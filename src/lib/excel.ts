@@ -5,7 +5,7 @@ import JSZip from "jszip";
 import { termMath, termLabel } from "./deposits";
 import type { Data, Asset } from "./types";
 import type { Stmt } from "./db";
-import { valueOf, totalsOn, isLiability, ownerOf } from "./valuation";
+import { valueOf, totalsOn, isLiability, ownerOf, ownerBreakdown, shareLabel } from "./valuation";
 import { assetUpsertStmts, valuationUpsert, rateUpsert, coOwnersStmts } from "./repo";
 import { parseShare } from "./valuation";
 import { slug } from "./schema";
@@ -408,6 +408,8 @@ export function planStatements(plan: ImportPlan, data: Data): { stmts: Stmt[]; a
     if (ownerIds.has(k)) return ownerIds.get(k) === "me" ? null : ownerIds.get(k)!;
     const id = "o-" + uid().slice(0, 8);
     stmts.push({ sql: "INSERT INTO owners (id, name, kind, in_net_worth, sort) VALUES (?,?,?,?,?)", params: [id, name, "other", 1, 50] });
+    // A new owner from the workbook counts in your net worth (you own 100% of it) until you set its shareholders.
+    stmts.push({ sql: "INSERT INTO holdings (id, company_id, holder_id, share, sort) VALUES (?,?,?,?,?)", params: ["h-" + id, id, "me", 100, 0] });
     ownerIds.set(k, id);
     return id;
   };
@@ -543,6 +545,24 @@ export async function exportWorkbook(data: Data, asOf: string): Promise<Uint8Arr
   head(rs);
   for (const [cur, list] of Object.entries(data.rates)) for (const r of list) rs.addRow([new Date(r.date), cur, r.rate]);
   rs.getColumn(1).numFmt = "yyyy-mm-dd";
+
+  // Owners (for your records): value of each and who owns it, as of the report date.
+  if (data.owners.length > 1) {
+    const os = wb.addWorksheet("Owners");
+    os.columns = [{ header: "Owner", width: 28 }, { header: "Kind", width: 16 }, { header: "Owned by", width: 40 }, { header: "Own assets", width: 16 },
+      { header: "Own loans", width: 16 }, { header: "Through holdings", width: 18 }, { header: `Value in ${base}`, width: 18 }, { header: "Typed value date", width: 14 }];
+    head(os);
+    const memo = new Map();
+    const nm = (id: string) => data.owners.find((o) => o.id === id)?.name ?? id;
+    for (const o of data.owners) {
+      const x = ownerBreakdown(data, o.id, asOf, memo);
+      const by = (data.holdings ?? []).filter((h) => h.company_id === o.id).map((h) => `${nm(h.holder_id)} ${shareLabel(h.share)}`).join("; ");
+      os.addRow([o.name, { personal: "Person", company: "Corporation", joint: "Joint / family", other: "Other holder" }[o.kind] ?? o.kind, by, x.assets, -x.liabilities,
+        x.via.reduce((t, v) => t + v.amount, 0), x.value, x.typed ? new Date(x.typed.date) : null]);
+    }
+    for (const c of [4, 5, 6, 7]) os.getColumn(c).numFmt = money;
+    os.getColumn(8).numFmt = "yyyy-mm-dd";
+  }
 
   // Insurance, reminders, loan payments (for your records; import reads only assets, values and rates)
   const code = (id: string | null) => (id ? data.assets.find((a) => a.id === id)?.code ?? "" : "");
