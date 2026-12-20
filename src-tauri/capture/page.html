@@ -32,6 +32,31 @@
   .queue { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 10px; }
   .queue img { width: 100%; aspect-ratio: 3/4; object-fit: cover; border-radius: 8px; background: #e5e7eb; }
   .ended { text-align: center; padding: 30px 10px; }
+  .trow { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .trow .target { flex: 1 1 100%; }
+  .small { width: auto; margin: 0; padding: 9px 13px; border-radius: 11px; font-size: 14.5px; flex: none; }
+  .chips { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
+  .chip { width: auto; margin: 0; padding: 8px 12px; border-radius: 99px; font-size: 14px; font-weight: 600; background: #f3f4f6; color: #111827; border: 1.5px solid transparent; }
+  .chip.on { background: #2563eb; color: #fff; }
+  .chip.miss:not(.on) { border-color: #f59e0b; background: #fffbeb; }
+  .chip .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #f59e0b; margin-left: 2px; }
+  .saveas { font-size: 13px; color: #374151; margin-top: 8px; word-break: break-all; }
+  .qi { position: relative; border-radius: 8px; overflow: hidden; background: #e5e7eb; aspect-ratio: 3/4; display: grid; place-items: center; border: 3px solid transparent; }
+  .qi.on { border-color: #2563eb; }
+  .qi img { width: 100%; height: 100%; object-fit: contain; border-radius: 0; aspect-ratio: auto; background: transparent; transition: transform .15s; }
+  .qi .num { position: absolute; top: 4px; left: 4px; min-width: 24px; height: 24px; border-radius: 12px; background: #111827; color: #fff; font-size: 13px; font-weight: 700; display: grid; place-items: center; padding: 0 6px; }
+  .qtools { display: flex; gap: 6px; margin-top: 8px; }
+  .qtools button { margin: 0; padding: 11px 6px; font-size: 14px; border-radius: 11px; }
+  .qhead { font-size: 13.5px; color: #374151; margin-top: 12px; }
+  #pk { position: fixed; inset: 0; background: #f4f5f7; display: none; flex-direction: column; z-index: 9; }
+  #pk.on { display: flex; }
+  .pkbar { display: flex; gap: 8px; padding: max(12px, env(safe-area-inset-top)) 14px 10px; background: #fff; box-shadow: 0 1px 0 #e5e7eb; }
+  .pkbar input { flex: 1; font: inherit; font-size: 16px; padding: 11px 12px; border: 1px solid #d1d5db; border-radius: 12px; min-width: 0; }
+  #pkList { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 6px 14px 30px; }
+  .pa { display: block; width: 100%; text-align: left; background: #fff; border-radius: 12px; padding: 11px 13px; margin-top: 7px; border: 2px solid transparent; font: inherit; color: inherit; cursor: pointer; }
+  .pa.cur { border-color: #2563eb; }
+  .pa b { font-size: 15px; } .pa .mut { font-size: 13px; }
+  .pa .miss { color: #b45309; font-size: 12.5px; font-weight: 600; }
   /* crop editor */
   #ed { position: fixed; inset: 0; background: #0b0f17; color: #fff; display: none; flex-direction: column; z-index: 10; touch-action: none; user-select: none; -webkit-user-select: none; }
   #ed.on { display: flex; }
@@ -60,8 +85,17 @@
   <div id="app">
     <div class="card">
       <div class="lbl">Photos go to</div>
-      <div class="target" id="target">Connecting…</div>
-      <div class="mut" id="sub">Only adds photos and PDFs. Nothing from Ledgerly is shown here.</div>
+      <div class="trow">
+        <div class="target" id="target">Connecting…</div>
+        <button class="soft small" id="change">Change</button>
+        <button class="ghost small" id="next" title="Next asset in the list">Next ›</button>
+      </div>
+      <div class="mut" id="sub">Only adds photos and PDFs. Shows asset IDs and names to pick from, never values.</div>
+      <div id="kindBox" style="display:none">
+        <div class="lbl" style="margin-top:12px">What is it?</div>
+        <div class="chips" id="kinds"></div>
+        <div class="saveas" id="saveas"></div>
+      </div>
     </div>
     <div class="card">
       <button class="primary" id="take">📷 Take a photo</button>
@@ -75,7 +109,15 @@
         <div class="switch" id="combine" role="switch" aria-checked="false" tabindex="0"></div>
       </div>
       <div id="queueBox" style="display:none">
+        <div class="qhead" id="qhead"></div>
+        <div class="mut" style="font-size:12.5px">Tap a page to move it or turn it. The number is its page in the PDF.</div>
         <div class="queue" id="queue"></div>
+        <div class="qtools" id="qtools" style="display:none">
+          <button class="ghost" id="qUp">◀ Earlier</button>
+          <button class="ghost" id="qDown">Later ▶</button>
+          <button class="ghost" id="qRot">↻ Turn</button>
+          <button class="ghost" id="qDel" style="color:#dc2626">Remove</button>
+        </div>
         <button class="primary" id="sendPdf">Send as one PDF</button>
         <button class="ghost" id="clearQ">Clear</button>
       </div>
@@ -84,6 +126,10 @@
     <p class="mut" style="text-align:center;margin-top:16px">🔒 Photos are encrypted on this phone before they leave it.</p>
   </div>
 </main>
+<div id="pk" aria-modal="true" role="dialog">
+  <div class="pkbar"><input id="pkQ" type="search" placeholder="Search ID or name" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"><button class="ghost small" id="pkClose">Close</button></div>
+  <div id="pkList"></div>
+</div>
 <div id="ed" aria-modal="true" role="dialog">
   <div class="edbar"><button class="dark" id="edSkip">Skip</button><b id="edTitle">Crop</b><span style="width:58px"></span></div>
   <div id="stage"><canvas id="prev"></canvas><div id="box"><div class="h tl" data-h="tl"></div><div class="h tr" data-h="tr"></div><div class="h bl" data-h="bl"></div><div class="h br" data-h="br"></div></div></div>
@@ -111,6 +157,9 @@
   // The key stays in the address after '#', which the browser never sends; keep it out of history too.
   try { history.replaceState(null, "", base); } catch (e) {}
   var alive = true, keep = false, combine = false, queue = [], sent = 0;
+  // Where photos go: picked here (Change / Next) or on the computer ("Send iPhone photos here").
+  // asset "" = Inbox. ver counts changes so an old answer can't undo a newer pick.
+  var cur = { asset: null, label: "" }, ver = 0, cat = { assets: [] }, kind = null, qsel = -1, qtarget = null;
 
   function seal(bytes) {
     var nonce = nacl.randomBytes(24);
@@ -124,20 +173,111 @@
     if (!r) throw new Error("bad key");
     return r;
   }
+  function getSealed(path) {
+    return fetch(base + path, { cache: "no-store" }).then(function (r) {
+      if (r.status === 404 || r.status === 410) { end("This session has ended."); return null; }
+      if (!r.ok) throw new Error("not ok");
+      return r.arrayBuffer();
+    }).then(function (buf) { return buf ? JSON.parse(new TextDecoder().decode(open(new Uint8Array(buf)))) : null; });
+  }
   function poll() {
     if (!alive) return;
-    fetch(base + "/t", { cache: "no-store" }).then(function (r) {
-      if (r.status === 404 || r.status === 410) { end("This session has ended."); return null; }
-      return r.arrayBuffer();
-    }).then(function (buf) {
-      if (!buf) return;
-      var j = JSON.parse(new TextDecoder().decode(open(new Uint8Array(buf))));
-      $("target").textContent = j.label;
+    getSealed("/t").then(function (j) {
+      if (!j) return;
       keep = !!j.keep;
+      $("sub").textContent = "Only adds photos and PDFs. Shows asset IDs and names to pick from, never values.";
+      if (j.ver > ver) { ver = j.ver; setCur(j.asset || "", j.label, false); }
     }).catch(function () { $("sub").textContent = "Can't reach the computer. Keep this phone on the same Wi-Fi."; })
       .then(function () { if (alive) setTimeout(poll, 3000); });
   }
+  var catTimer = 0;
+  function loadCatalog(delay) {
+    clearTimeout(catTimer);
+    catTimer = setTimeout(function () {
+      getSealed("/a").then(function (j) { if (j && j.assets) { cat = j; showKinds(); if ($("pk").className) drawPicker(); } }).catch(function () {});
+    }, delay || 0);
+  }
+  function assetOf(id) { for (var i = 0; i < cat.assets.length; i++) if (cat.assets[i].id === id) return cat.assets[i]; return null; }
+  function labelOf(a) { return a.code ? a.code + " · " + a.name : a.name; }
+  function kindsOf(id) { var a = assetOf(id); return a ? a.kinds : []; }
+  /** Point photos at an asset ("" = Inbox). tell = also tell the computer (a pick made here). */
+  function setCur(asset, label, tell) {
+    var changed = cur.asset !== asset;
+    cur = { asset: asset, label: label };
+    $("target").textContent = label || (asset ? "Asset" : "Inbox (file them later)");
+    if (changed) kind = null;
+    showKinds();
+    if (tell) {
+      var body = seal(new TextEncoder().encode(JSON.stringify({ asset: asset, label: label })));
+      fetch(base + "/s", { method: "POST", body: body, headers: { "Content-Type": "application/octet-stream" } })
+        .then(function (r) { return r.ok ? r.arrayBuffer() : null; })
+        .then(function (buf) { if (buf) { var j = JSON.parse(new TextDecoder().decode(open(new Uint8Array(buf)))); if (j.ver > ver) ver = j.ver; } })
+        .catch(function () {});
+    }
+  }
+  // "What is it?": the asset's needed documents first (orange = still missing), then the usual labels.
+  function showKinds() {
+    var ks = cur.asset ? kindsOf(cur.asset) : [];
+    $("kindBox").style.display = ks.length ? "" : "none";
+    if (!ks.length) { kind = null; return; }
+    if (!kind || !ks.some(function (k) { return k.k === kind; })) {
+      var firstMiss = ks.filter(function (k) { return k.miss; })[0];
+      kind = (firstMiss || ks.filter(function (k) { return k.k === "Photo"; })[0] || ks[0]).k;
+    }
+    var box = $("kinds"); box.innerHTML = "";
+    ks.forEach(function (k) {
+      var b = document.createElement("button");
+      b.className = "chip" + (k.k === kind ? " on" : "") + (k.miss ? " miss" : "");
+      b.textContent = k.k;
+      if (k.miss) { var d = document.createElement("span"); d.className = "dot"; b.appendChild(d); }
+      b.onclick = function () { kind = k.k; showKinds(); };
+      box.appendChild(b);
+    });
+    var sel = ks.filter(function (k) { return k.k === kind; })[0];
+    $("saveas").textContent = sel ? "Saves as " + sel.base + "-1, -2, -3…" : "";
+  }
+  /** Where a photo chosen now goes, kept with the photo so a later switch can't move it. */
+  function snap() {
+    var ks = cur.asset ? kindsOf(cur.asset) : [], sel = ks.filter(function (k) { return k.k === kind; })[0];
+    var t = { asset: cur.asset == null ? undefined : cur.asset, label: cur.label };
+    if (sel) { t.kind = sel.k; t.base = sel.base; }
+    return t;
+  }
+  function tagOf(t) { return (t.label || "Inbox") + (t.kind ? " · " + t.kind : ""); }
+
+  // ---- asset picker ----
+  function drawPicker() {
+    var q = $("pkQ").value.trim().toLowerCase(), list = $("pkList"); list.innerHTML = "";
+    var add = function (id, title, sub, miss) {
+      var b = document.createElement("button"); b.className = "pa" + (cur.asset === id ? " cur" : "");
+      var t = document.createElement("b"); t.textContent = title; b.appendChild(t);
+      if (sub) { var s2 = document.createElement("div"); s2.className = "mut"; s2.textContent = sub; b.appendChild(s2); }
+      if (miss) { var m2 = document.createElement("div"); m2.className = "miss"; m2.textContent = miss + " document" + (miss > 1 ? "s" : "") + " missing"; b.appendChild(m2); }
+      b.onclick = function () { setCur(id, id ? labelOf(assetOf(id)) : "Inbox (file them later)", true); closePicker(); };
+      list.appendChild(b);
+    };
+    if (!q || "inbox".indexOf(q) >= 0) add("", "Inbox", "File them later on the computer", 0);
+    var n = 0;
+    cat.assets.forEach(function (a) {
+      if (q && (a.code + " " + a.name + " " + a.cat).toLowerCase().indexOf(q) < 0) return;
+      if (n++ > 300) return;
+      add(a.id, labelOf(a), a.cat, a.miss);
+    });
+    if (!n && q) { var e = document.createElement("div"); e.className = "mut"; e.style.padding = "16px 4px"; e.textContent = "No asset matches. Add it on the computer first."; list.appendChild(e); }
+  }
+  function openPicker() { $("pkQ").value = ""; $("pk").className = "on"; drawPicker(); loadCatalog(0); var c = document.querySelector(".pa.cur"); if (c) c.scrollIntoView({ block: "center" }); }
+  function closePicker() { $("pk").className = ""; $("pkQ").blur(); }
+  $("change").onclick = openPicker;
+  $("pkClose").onclick = closePicker;
+  $("pkQ").oninput = drawPicker;
+  $("next").onclick = function () {
+    if (!cat.assets.length) { openPicker(); return; }
+    var i = -1; for (var k = 0; k < cat.assets.length; k++) if (cat.assets[k].id === cur.asset) i = k;
+    var a = cat.assets[(i + 1) % cat.assets.length];
+    setCur(a.id, labelOf(a), true);
+  };
   poll();
+  loadCatalog(0);
 
   // Photos become JPEGs of about 2,500 px (readable, much smaller), unless the computer asks for originals.
   // iPhone Safari limits a canvas to about 16 million pixels, so very large photos are scaled to fit that.
@@ -266,33 +406,81 @@
       if (!r.ok) return r.text().then(function (t) { throw new Error(t || "Not saved"); });
     });
   }
-  function sendItem(item, label) {
-    return upload(item, { name: item.name, mime: item.mime })
-      .then(function () { logLine("✓ " + label, "ok"); })
+  function withTarget(meta, t) {
+    if (t.asset !== undefined) { meta.asset = t.asset; meta.label = t.label; }
+    if (t.kind) { meta.kind = t.kind; meta.base = t.base; }
+    return meta;
+  }
+  function sendItem(item, label, t) {
+    return upload(item, withTarget({ name: item.name, mime: item.mime }, t))
+      .then(function () { logLine("✓ " + label + " → " + tagOf(t), "ok"); loadCatalog(1500); })
       .catch(function (e) { if (alive) logLine("✗ " + label + ": " + e.message, "bad"); });
   }
   function isImage(f) { return /^image\//.test(f.type) || /\.(heic|heif|jpe?g|png)$/i.test(f.name); }
   // Photos go through crop and rotate one by one; PDFs go straight.
   function handle(files) {
     files = Array.prototype.slice.call(files || []);
-    var photos = files.filter(isImage), n = photos.length, k = 0;
+    var photos = files.filter(isImage), n = photos.length, k = 0, t = snap();
     files.reduce(function (p, f) {
       return p.then(function () {
-        if (!isImage(f)) return sendItem(pdfItem(f), f.name);
+        if (!isImage(f)) return sendItem(pdfItem(f), f.name, t);
         k++;
         var title = n > 1 ? "Photo " + k + " of " + n : combine ? "Page " + (queue.length + 1) : "Crop";
         return edOpen(f, title, combine ? "Add page" : "Send").then(function (item) {
           if (!item) return;
-          if (combine) addToQueue(item); else return sendItem(item, item.name);
+          if (combine) addToQueue(item, t); else return sendItem(item, item.name, t);
         });
       });
     }, Promise.resolve());
   }
-  function addToQueue(item) {
+  // Pages waiting for "Send as one PDF": numbered in page order; tap one to move or turn it.
+  // The pages keep the asset they were taken for (qtarget), even if another asset is picked meanwhile.
+  function addToQueue(item, t) {
+    if (!queue.length) qtarget = t;
+    item.rot = 0; item.url = URL.createObjectURL(item.blob);
     queue.push(item);
-    var img = document.createElement("img"); img.src = URL.createObjectURL(item.blob); $("queue").appendChild(img);
+    drawQueue();
+  }
+  function drawQueue() {
+    var box = $("queue"); box.innerHTML = "";
+    queue.forEach(function (it, i) {
+      var d = document.createElement("div"); d.className = "qi" + (i === qsel ? " on" : "");
+      var img = document.createElement("img"); img.src = it.url; img.alt = "";
+      if (it.rot) img.style.transform = "rotate(" + it.rot * 90 + "deg)" + (it.rot % 2 ? " scale(.75)" : "");
+      var num = document.createElement("span"); num.className = "num"; num.textContent = i + 1;
+      d.appendChild(img); d.appendChild(num);
+      d.onclick = function () { qsel = qsel === i ? -1 : i; drawQueue(); };
+      box.appendChild(d);
+    });
     $("queueBox").style.display = queue.length ? "" : "none";
+    $("qtools").style.display = qsel >= 0 && qsel < queue.length ? "" : "none";
+    $("qUp").disabled = qsel <= 0; $("qDown").disabled = qsel >= queue.length - 1;
+    $("qhead").textContent = queue.length && qtarget ? "Pages for " + tagOf(qtarget) : "";
     $("sendPdf").textContent = "Send " + queue.length + " page" + (queue.length === 1 ? "" : "s") + " as one PDF";
+  }
+  function moveQ(d) {
+    var j = qsel + d; if (qsel < 0 || j < 0 || j >= queue.length) return;
+    var x = queue[qsel]; queue[qsel] = queue[j]; queue[j] = x; qsel = j; drawQueue();
+  }
+  $("qUp").onclick = function () { moveQ(-1); };
+  $("qDown").onclick = function () { moveQ(1); };
+  $("qRot").onclick = function () { if (qsel >= 0) { queue[qsel].rot = (queue[qsel].rot + 1) % 4; drawQueue(); } };
+  $("qDel").onclick = function () {
+    if (qsel < 0) return;
+    URL.revokeObjectURL(queue[qsel].url); queue.splice(qsel, 1); qsel = -1;
+    if (!queue.length) qtarget = null;
+    drawQueue();
+  };
+  /** A page turned in the list is turned for real before it's sent. */
+  function turned(it) {
+    if (!it.rot) return Promise.resolve(it);
+    return loadImage(it.blob).then(function (r) {
+      if (!r) return it;
+      return render(r.img, it.rot, { x: 0, y: 0, w: 1, h: 1 }, keep ? 100000 : 2500).then(function (b) {
+        URL.revokeObjectURL(r.url);
+        return { blob: b, name: it.name.replace(/\.[^.]+$/, "") + ".jpg", mime: "image/jpeg" };
+      });
+    });
   }
   $("take").onclick = function () { $("fTake").click(); };
   $("pick").onclick = function () { $("fPick").click(); };
@@ -302,16 +490,16 @@
   $("fPdf").onchange = function (e) { handle(e.target.files); e.target.value = ""; };
   function setCombine(on) { combine = on; $("combine").className = "switch" + (on ? " on" : ""); $("combine").setAttribute("aria-checked", on); }
   $("combine").onclick = function () { setCombine(!combine); };
-  $("clearQ").onclick = function () { queue = []; $("queue").innerHTML = ""; $("queueBox").style.display = "none"; };
+  $("clearQ").onclick = function () { queue.forEach(function (it) { URL.revokeObjectURL(it.url); }); queue = []; qsel = -1; qtarget = null; drawQueue(); };
   $("sendPdf").onclick = function () {
-    var pages = queue.slice(), group = Array.prototype.map.call(nacl.randomBytes(8), function (b) { return ("0" + b.toString(16)).slice(-2); }).join("");
+    var pages = queue.slice(), t = qtarget || snap(), group = Array.prototype.map.call(nacl.randomBytes(8), function (b) { return ("0" + b.toString(16)).slice(-2); }).join("");
     $("sendPdf").disabled = true;
     pages.reduce(function (p, item, i) {
-      return p.then(function () {
-        return upload(item, { name: item.name, mime: item.mime, group: group, seq: i, count: pages.length });
+      return p.then(function () { return turned(item); }).then(function (it) {
+        return upload(it, withTarget({ name: it.name, mime: it.mime, group: group, seq: i, count: pages.length }, t));
       });
     }, Promise.resolve()).then(function () {
-      logLine("✓ " + pages.length + "-page PDF", "ok"); $("clearQ").onclick(); setCombine(false);
+      logLine("✓ " + pages.length + "-page PDF → " + tagOf(t), "ok"); $("clearQ").onclick(); setCombine(false); loadCatalog(1500);
     }).catch(function (e) { if (alive) logLine("✗ PDF: " + e.message, "bad"); })
       .then(function () { $("sendPdf").disabled = false; });
   };

@@ -13,7 +13,8 @@ export interface CaptureTarget { asset_id: string | null; label: string }
 export interface CaptureStatus { active: boolean; url: string | null; target: CaptureTarget | null; received: number; idle_seconds: number }
 export type CaptureEvent =
   | { type: "received"; id: string; asset_id: string | null }
-  | { type: "group_done"; group: string; ids: string[]; asset_id: string | null }
+  | { type: "group_done"; group: string; ids: string[]; asset_id: string | null; kind?: string | null; base?: string | null }
+  | { type: "target"; asset_id: string | null; label: string }
   | { type: "ended"; reason: string };
 export interface QuickStatus { available: boolean; kind: string; armed: boolean; unlocked: boolean }
 export interface FilesStatus { referenced: number; present: number; missing: string[]; bytes: number; db_bytes: number }
@@ -46,6 +47,8 @@ export interface Backend {
   captureStart(assetId: string | null, label: string, keepOriginal: boolean): Promise<CaptureStatus>;
   captureSwitch(assetId: string | null, label: string): Promise<CaptureStatus>;
   captureStop(): Promise<void>;
+  /** The asset list the phone can pick from (see lib/capturecatalog.ts). */
+  captureCatalog(json: string): Promise<void>;
   captureStatus(): Promise<CaptureStatus>;
   onCapture(cb: (e: CaptureEvent) => void): Promise<() => void>;
   /** Open a mailto: link in the person's mail app. */
@@ -108,6 +111,7 @@ async function tauriBackend(): Promise<Backend> {
     captureStart: (assetId, label, keepOriginal) => invoke("capture_start", { assetId, label, keepOriginal }),
     captureSwitch: (assetId, label) => invoke("capture_switch", { assetId, label }),
     captureStop: () => invoke("capture_stop"),
+    captureCatalog: (json) => invoke("capture_catalog", { json }),
     captureStatus: () => invoke("capture_status"),
     onCapture: async (cb) => {
       const { listen } = await import("@tauri-apps/api/event");
@@ -228,6 +232,7 @@ async function browserBackend(): Promise<Backend> {
       throw new Error("Adding from iPhone works in the desktop app.");
     },
     captureStop: async () => {},
+    captureCatalog: async () => {},
     captureStatus: async () => ({ active: false, url: null, target: null, received: 0, idle_seconds: 0 }),
     onCapture: async () => () => {},
     backupNow: async () => ({ path: "(browser preview: backups are made in the desktop app)", total: 0, safe: 0, copied: 0 }),

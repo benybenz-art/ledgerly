@@ -6,9 +6,12 @@
 //!   every photo with it (NaCl secretbox) before sending, so the Wi-Fi only sees
 //!   ciphertext. Page JavaScript does the encryption, so plain http is enough
 //!   (Safari's WebCrypto needs https, but the bundled TweetNaCl does not).
-//! - The page can only add files and only learns the asset's name.
+//! - The page can only add files. To let one scan cover many assets, it learns the list of
+//!   asset IDs and names (no values, numbers or notes), sealed with the same key.
+//! - Each photo carries the asset it was taken for, so switching assets while photos are still
+//!   sending can't put a photo on the wrong asset.
 //! - Requests from outside private network ranges are refused.
-//! - The session ends when Done is clicked, after 10 minutes without an upload, or
+//! - The session ends when Done is clicked, after 30 minutes without an upload, or
 //!   when Ledgerly locks.
 
 use crypto_secretbox::{
@@ -29,7 +32,8 @@ use std::{
 };
 use tiny_http::{Header, Method, Response, Server, StatusCode};
 
-pub const IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
+pub const IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
+pub const MAX_CATALOG: usize = 4 * 1024 * 1024;
 const MAX_UPLOAD: usize = 40 * 1024 * 1024;
 const PAGE: &str = include_str!("../capture/page.html");
 const NACL: &str = include_str!("../capture/nacl-fast.min.js");
@@ -43,6 +47,10 @@ pub struct Target {
 /// One file that arrived from the phone, already decrypted.
 pub struct Received {
     pub target: Target,
+    /// The label chosen on the phone ("Certificate"), if any.
+    pub kind: Option<String>,
+    /// Start of the file name chosen on the phone ("BANK-07-03-cert"), if any. Already cleaned.
+    pub base: Option<String>,
     pub name: String,
     pub mime: String,
     pub bytes: Vec<u8>,
@@ -60,7 +68,9 @@ pub type Notify = Arc<dyn Fn(Event) + Send + Sync>;
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     Received { id: String, asset_id: Option<String> },
-    GroupDone { group: String, ids: Vec<String>, asset_id: Option<String> },
+    GroupDone { group: String, ids: Vec<String>, asset_id: Option<String>, kind: Option<String>, base: Option<String> },
+    /// The phone picked another asset.
+    Target { asset_id: Option<String>, label: String },
     Ended { reason: String },
 }
 
@@ -74,6 +84,22 @@ struct Meta {
     seq: u32,
     #[serde(default)]
     count: u32,
+    /// The asset this photo was taken for: "" = Inbox, missing = the session's current target
+    /// (older phone pages).
+    #[serde(default)]
+    asset: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    base: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Pick {
+    asset: String,
+    label: String,
 }
 
 pub struct Session {
@@ -86,6 +112,10 @@ pub struct Session {
     pub received: Mutex<usize>,
     stop: AtomicBool,
     groups: Mutex<HashMap<String, Vec<(u32, String)>>>,
+    /// Asset list for the phone (JSON made by the app), and a counter that changes whenever
+    /// the computer points the session somewhere else.
+    pub catalog: Mutex<String>,
+    pub target_ver: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Serialize)]
@@ -112,6 +142,11 @@ impl Session {
     }
     pub fn stopped(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
+    }
+    /// The computer chose another asset ("Send iPhone photos here").
+    pub fn set_target(&self, t: Target) {
+        *self.target.lock().unwrap() = t;
+        self.target_ver.fetch_add(1, Ordering::SeqCst);
     }
     fn touch(&self) {
         *self.last.lock().unwrap() = Instant::now();
@@ -186,6 +221,8 @@ pub fn start(ip: IpAddr, target: Target, keep_original: bool, sink: Sink, notify
         received: Mutex::new(0),
         stop: AtomicBool::new(false),
         groups: Mutex::new(HashMap::new()),
+        catalog: Mutex::new(r#"{"assets":[]}"#.into()),
+        target_ver: std::sync::atomic::AtomicU64::new(1),
     });
     let sess = s.clone();
     std::thread::spawn(move || {
@@ -247,9 +284,33 @@ fn handle(sess: &Session, mut req: tiny_http::Request, page: &str, sink: &Sink, 
         }
         (Method::Get, "/t") => {
             let t = sess.target.lock().unwrap().clone();
-            let body = serde_json::json!({ "label": t.label, "keep": sess.keep_original.load(Ordering::SeqCst) }).to_string();
+            let body = serde_json::json!({ "label": t.label, "asset": t.asset_id.clone().unwrap_or_default(), "ver": sess.target_ver.load(Ordering::SeqCst), "keep": sess.keep_original.load(Ordering::SeqCst) }).to_string();
             let sealed = seal(&sess.key, body.as_bytes());
             let _ = req.respond(Response::from_data(sealed).with_header(Header::from_bytes("Cache-Control", "no-store").unwrap()));
+        }
+        (Method::Get, "/a") => {
+            let body = sess.catalog.lock().unwrap().clone();
+            let sealed = seal(&sess.key, body.as_bytes());
+            let _ = req.respond(Response::from_data(sealed).with_header(Header::from_bytes("Cache-Control", "no-store").unwrap()));
+        }
+        (Method::Post, "/s") => {
+            // The phone picked another asset.
+            let mut body = Vec::new();
+            let _ = req.as_reader().take(8192).read_to_end(&mut body);
+            let pick = open(&sess.key, &body).ok().and_then(|p| serde_json::from_slice::<Pick>(&p).ok());
+            match pick {
+                Some(p) => {
+                    let t = Target { asset_id: if p.asset.is_empty() { None } else { Some(p.asset.chars().take(64).collect()) }, label: p.label.chars().take(200).collect() };
+                    sess.touch();
+                    sess.set_target(t.clone());
+                    notify(Event::Target { asset_id: t.asset_id, label: t.label });
+                    let v = serde_json::json!({ "ver": sess.target_ver.load(Ordering::SeqCst) }).to_string();
+                    let _ = req.respond(Response::from_data(seal(&sess.key, v.as_bytes())).with_header(Header::from_bytes("Cache-Control", "no-store").unwrap()));
+                }
+                None => {
+                    let _ = req.respond(text(400, "bad request"));
+                }
+            }
         }
         (Method::Post, "/u") => {
             let mut body = Vec::new();
@@ -270,7 +331,7 @@ fn handle(sess: &Session, mut req: tiny_http::Request, page: &str, sink: &Sink, 
                         if rec.count > 0 && list.len() as u32 >= rec.count {
                             let mut l = groups.remove(&g).unwrap();
                             l.sort_by_key(|x| x.0);
-                            notify(Event::GroupDone { group: g, ids: l.into_iter().map(|x| x.1).collect(), asset_id: rec.target.asset_id.clone() });
+                            notify(Event::GroupDone { group: g, ids: l.into_iter().map(|x| x.1).collect(), asset_id: rec.target.asset_id.clone(), kind: rec.kind.clone(), base: rec.base.clone() });
                         }
                     }
                     let _ = req.respond(text(200, "ok"));
@@ -305,8 +366,17 @@ fn receive(sess: &Session, body: &[u8], sink: &Sink) -> Result<(String, Received
         return Err("Only photos and PDFs can be added.".into());
     }
     let name: String = meta.name.chars().filter(|c| !c.is_control() && *c != '/' && *c != '\\').take(120).collect();
+    let target = match meta.asset {
+        Some(a) if a.is_empty() => Target { asset_id: None, label: "Inbox".into() },
+        Some(a) => Target { asset_id: Some(a.chars().take(64).collect()), label: meta.label.unwrap_or_default().chars().take(200).collect() },
+        None => sess.target.lock().unwrap().clone(),
+    };
+    let base = meta.base.map(|b| clean_base(&b)).filter(|b| !b.is_empty());
+    let kind = meta.kind.map(|k| k.chars().filter(|c| !c.is_control()).take(60).collect::<String>()).filter(|k| !k.trim().is_empty());
     let rec = Received {
-        target: sess.target.lock().unwrap().clone(),
+        target,
+        kind,
+        base,
         name: if name.trim().is_empty() { "iPhone photo.jpg".into() } else { name },
         mime,
         bytes: plain[4 + hl..].to_vec(),
@@ -316,6 +386,38 @@ fn receive(sess: &Session, body: &[u8], sink: &Sink) -> Result<(String, Received
     };
     let id = sink(&rec)?;
     Ok((id, rec))
+}
+
+/// Keep only what's safe in a file name on Mac and Windows: letters, digits, - and _.
+pub fn clean_base(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(80).collect()
+}
+
+/// The number in "BASE-<n>.ext", or 0. Same rule as numberIn in src/lib/naming.ts.
+pub fn number_in(name: &str, base: &str) -> u32 {
+    let n = name.to_lowercase();
+    let b = format!("{}-", base.to_lowercase());
+    let Some(rest) = n.strip_prefix(&b) else { return 0 };
+    let Some((num, ext)) = rest.split_once('.') else { return 0 };
+    let ok = !num.is_empty() && num.len() <= 6 && num.bytes().all(|c| c.is_ascii_digit())
+        && !ext.is_empty() && ext.len() <= 5 && ext.bytes().all(|c| c.is_ascii_alphanumeric());
+    if ok { num.parse().unwrap_or(0) } else { 0 }
+}
+
+/// Next free name: BASE-1.ext, or one past the highest number already used.
+pub fn next_name<'a>(base: &str, ext: &str, existing: impl IntoIterator<Item = &'a str>) -> String {
+    let n = existing.into_iter().map(|x| number_in(x, base)).max().unwrap_or(0);
+    format!("{base}-{}.{ext}", n + 1)
+}
+
+pub fn ext_for(mime: &str, name: &str) -> String {
+    match mime {
+        "application/pdf" => "pdf".into(),
+        "image/jpeg" | "image/jpg" => "jpg".into(),
+        "image/png" => "png".into(),
+        "image/heic" | "image/heif" => "heic".into(),
+        _ => name.rsplit_once('.').map(|x| x.1.to_lowercase()).filter(|e| !e.is_empty() && e.len() <= 5 && e.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or_else(|| "bin".into()),
+    }
 }
 
 #[cfg(test)]
@@ -331,6 +433,16 @@ mod tests {
         assert!(is_local("fe80::1".parse().unwrap()));
         assert!(!is_local("8.8.8.8".parse().unwrap()));
         assert!(!is_local("2001:4860::8888".parse().unwrap()));
+    }
+
+    #[test]
+    fn names_follow_the_app() {
+        let names = ["BANK-07-03-cert-1.jpg", "bank-07-03-cert-3.pdf", "BANK-07-03-cert-p2.jpg", "BANK-07-03-taxdec-9.jpg", "BANK-07-03-cert-x.jpg"];
+        assert_eq!(next_name("BANK-07-03-cert", "jpg", names.iter().copied()), "BANK-07-03-cert-4.jpg");
+        assert_eq!(next_name("HOUSE-01-title", "pdf", std::iter::empty()), "HOUSE-01-title-1.pdf");
+        assert_eq!(clean_base("A/B\\..C d"), "ABCd");
+        assert_eq!(ext_for("image/jpeg", "x.png"), "jpg");
+        assert_eq!(ext_for("image/webp", "x.WEBP"), "webp");
     }
 
     #[test]
@@ -356,6 +468,22 @@ mod tests {
         assert_eq!(a.bytes.len(), 1000);
         assert!(receive(&s, &[1u8; 100], &(Arc::new(|_: &Received| Ok("x".into())) as Sink)).is_err());
         assert!(s.url.contains("#k="));
+        // A photo that names its asset goes there even after the session moved on.
+        s.set_target(Target { asset_id: Some("B2".into()), label: "Other".into() });
+        let head = r#"{"name":"x.jpg","mime":"image/jpeg","asset":"A1","label":"Condo","kind":"Certificate","base":"BANK-07-03-cert/../"}"#;
+        let mut p = (head.len() as u32).to_be_bytes().to_vec();
+        p.extend_from_slice(head.as_bytes());
+        p.extend_from_slice(&[1u8; 10]);
+        let (_, r) = receive(&s, &seal(&s.key, &p), &(Arc::new(|_: &Received| Ok("x".into())) as Sink)).unwrap();
+        assert_eq!(r.target.asset_id.as_deref(), Some("A1"));
+        assert_eq!(r.base.as_deref(), Some("BANK-07-03-cert"));
+        assert_eq!(r.kind.as_deref(), Some("Certificate"));
+        // "" = Inbox; no asset field = the current target (older pages).
+        let mk2 = |head: &str| { let mut p = (head.len() as u32).to_be_bytes().to_vec(); p.extend_from_slice(head.as_bytes()); p.push(0); seal(&s.key, &p) };
+        let (_, r) = receive(&s, &mk2(r#"{"name":"x.jpg","mime":"image/jpeg","asset":""}"#), &(Arc::new(|_: &Received| Ok("x".into())) as Sink)).unwrap();
+        assert_eq!(r.target.asset_id, None);
+        let (_, r) = receive(&s, &mk2(r#"{"name":"x.jpg","mime":"image/jpeg"}"#), &(Arc::new(|_: &Received| Ok("x".into())) as Sink)).unwrap();
+        assert_eq!(r.target.asset_id.as_deref(), Some("B2"));
         s.stop();
         drop(got);
         drop(events);

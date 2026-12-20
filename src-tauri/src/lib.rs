@@ -573,12 +573,31 @@ fn capture_sink(app: tauri::AppHandle) -> capture::Sink {
         let v = state.0.lock().map_err(err)?;
         let keys = v.keys.as_ref().ok_or_else(|| "LOCKED".to_string())?;
         let c = v.conn.as_ref().ok_or_else(|| "LOCKED".to_string())?;
+        if let Some(a) = &r.target.asset_id {
+            // The asset may have been deleted while the phone page was open: keep the photo in the Inbox.
+            let found: Option<i64> = c.query_row("SELECT 1 FROM assets WHERE id=?1", [a], |x| x.get(0)).ok();
+            if found.is_none() {
+                return Err("That asset isn't in Ledgerly any more. Pick another one on the phone.".into());
+            }
+        }
+        let kind = r.kind.clone().unwrap_or_else(|| if r.mime == "application/pdf" { "PDF".into() } else { "Photo".into() });
+        // Name from the asset ID: BANK-07-03-cert-1.jpg. Pages of a "one PDF" batch get -p1, -p2
+        // (they are combined into BANK-07-03-cert-<n>.pdf and then removed).
+        let ext = capture::ext_for(&r.mime, &r.name);
+        let name = match (&r.base, &r.target.asset_id) {
+            (Some(base), Some(asset)) if r.group.is_none() => {
+                let mut st = c.prepare("SELECT name FROM attachments WHERE asset_id=?1 AND deleted_at IS NULL").map_err(err)?;
+                let names: Vec<String> = st.query_map([asset], |x| x.get(0)).map_err(err)?.filter_map(|x| x.ok()).collect();
+                capture::next_name(base, &ext, names.iter().map(|x| x.as_str()))
+            }
+            (Some(base), _) if r.group.is_some() => format!("{base}-p{}.{ext}", r.seq + 1),
+            _ => r.name.clone(),
+        };
         let blob = files::store(&v.files_root(), keys, &r.bytes)?;
         let id = new_id();
-        let kind = if r.mime == "application/pdf" { "PDF" } else { "Photo" };
         c.execute(
             "INSERT INTO attachments (id, asset_id, policy_id, name, kind, mime, size, doc_date, data, blob, added_at) VALUES (?1,?2,NULL,?3,?4,?5,?6,NULL,NULL,?7, datetime('now'))",
-            rusqlite::params![id, r.target.asset_id, r.name, kind, r.mime, r.bytes.len() as i64, blob],
+            rusqlite::params![id, r.target.asset_id, name, kind, r.mime, r.bytes.len() as i64, blob],
         )
         .map_err(err)?;
         Ok(id)
@@ -595,7 +614,7 @@ fn capture_start(app: tauri::AppHandle, state: State<AppState>, cap: State<Captu
     let mut cur = cap.0.lock().map_err(err)?;
     let target = capture::Target { asset_id, label };
     if let Some(s) = cur.as_ref().filter(|s| !s.stopped()) {
-        *s.target.lock().map_err(err)? = target;
+        s.set_target(target);
         s.keep_original.store(keep_original, std::sync::atomic::Ordering::SeqCst);
         return Ok(s.status());
     }
@@ -615,8 +634,20 @@ fn capture_start(app: tauri::AppHandle, state: State<AppState>, cap: State<Captu
 fn capture_switch(cap: State<CaptureState>, asset_id: Option<String>, label: String) -> CmdResult<capture::Status> {
     let cur = cap.0.lock().map_err(err)?;
     let s = cur.as_ref().filter(|s| !s.stopped()).ok_or("The phone session has ended. Show a new code.")?;
-    *s.target.lock().map_err(err)? = capture::Target { asset_id, label };
+    s.set_target(capture::Target { asset_id, label });
     Ok(s.status())
+}
+
+/// The asset list the phone can pick from (IDs, names and document labels; made by the app).
+#[tauri::command]
+fn capture_catalog(cap: State<CaptureState>, json: String) -> CmdResult<()> {
+    if json.len() > capture::MAX_CATALOG {
+        return Err("Too many assets to send to the phone.".into());
+    }
+    if let Some(s) = cap.0.lock().map_err(err)?.as_ref().filter(|s| !s.stopped()) {
+        *s.catalog.lock().map_err(err)? = json;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -938,6 +969,7 @@ pub fn run() {
             vault_quick_unlock,
             capture_start,
             capture_switch,
+            capture_catalog,
             capture_stop,
             capture_status,
             open_mail,
