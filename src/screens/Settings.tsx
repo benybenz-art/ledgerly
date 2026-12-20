@@ -9,6 +9,7 @@ import { fmtDate, fileSize, today } from "../lib/format";
 import { exportWorkbook } from "../lib/excel";
 import { saveBytes } from "../lib/files";
 import ImportDialog from "./ImportDialog";
+import RenameFiles from "./RenameFiles";
 import { Categories } from "./SettingsCategories";
 import { Owners } from "./SettingsOwners";
 import { Confirm } from "../components/Menu";
@@ -220,6 +221,7 @@ function Backups() {
   const [everything, setEverything] = useState(true);
   const [busy, setBusy] = useState(false);
   const [last, setLast] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(false);
   const refresh = async () => {
     const b = await backend();
     setList(await b.backupList());
@@ -261,7 +263,7 @@ function Backups() {
     } catch (e) { toast(friendlyError(e), "error"); } finally { setBusy(false); }
   };
 
-  if (!isDesktop) return <div className="card"><h3>Backups</h3><div className="mut" style={{ marginTop: 8 }}>Backups are made by the desktop app.</div><Trash /></div>;
+  if (!isDesktop) return <div className="card"><h3>Backups</h3><div className="mut" style={{ marginTop: 8 }}>Backups are made by the desktop app.</div><div style={{ marginTop: 10 }}><button className="pill" onClick={() => setRenaming(true)}>Rename files to asset IDs…</button></div>{renaming && <RenameFiles onClose={() => setRenaming(false)} />}<Trash /></div>;
   return (
     <>
       {(offsiteDays == null || offsiteDays > 30) && (data.assets.length > 0) && (
@@ -294,7 +296,11 @@ function Backups() {
           </div>
         )}
         <div className="mut" style={{ fontSize: 12.5 }}>{nFiles} file{nFiles === 1 ? "" : "s"} attached. Each is encrypted on its own, and the same photo added twice is stored once.</div>
-        <div><button className="pill" onClick={async () => { setStatus(await (await backend()).filesStatus(true)); toast("Every file was opened and checked"); }}>Check every file</button></div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button className="pill" onClick={async () => { setStatus(await (await backend()).filesStatus(true)); toast("Every file was opened and checked"); }}>Check every file</button>
+          <button className="pill" onClick={() => setRenaming(true)}>Rename files to asset IDs…</button>
+        </div>
+        {renaming && <RenameFiles onClose={() => setRenaming(false)} />}
       </div>
       <Trash />
       <div className="card" style={{ padding: 0 }}>

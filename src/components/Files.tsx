@@ -11,6 +11,8 @@ import type { AttachmentMeta } from "../lib/types";
 import { prepareFile, makeThumb } from "../lib/images";
 import { AssetPicker } from "./AssetPicker";
 import { openCapture, sendCaptureHere, useCaptureStatus, combineAttachments } from "./Capture";
+import { autoRename, fileBase, nextFileName } from "../lib/naming";
+import { targetLabel } from "../lib/capturecatalog";
 import ReadDetails, { type ReadOutcome } from "../screens/ReadDetails";
 import AssetForm from "../screens/AssetForm";
 
@@ -96,8 +98,8 @@ export function Files({ assetId, policyId, kinds: baseKinds, title = "Files", in
           ? <button className="btn ghost" onClick={async () => { try { await sendCaptureHere({ assetId: null, label: "Inbox (file them later)" }); toast("iPhone photos now go to the Inbox"); } catch (e) { toast(friendlyError(e), "error"); } }}><Icon name="camera" size={14} /> Send iPhone photos here</button>
           : <button className="btn ghost" onClick={() => openCapture({ assetId: null, label: "Inbox (file them later)" })}><Icon name="camera" size={14} /> {cap?.active ? "iPhone connected" : "Add from iPhone"}</button>)}
         {asset && !selecting && (cap?.active && !capHere
-          ? <button className="btn ghost" onClick={async () => { try { await sendCaptureHere({ assetId: asset.id, label: asset.name }); toast(`iPhone photos now go to ${asset.name}`); } catch (e) { toast(friendlyError(e), "error"); } }}><Icon name="camera" size={14} /> Send iPhone photos here</button>
-          : <button className="btn ghost" onClick={() => openCapture({ assetId: asset.id, label: asset.name })}><Icon name="camera" size={14} /> {capHere ? "iPhone connected" : "Add from iPhone"}</button>)}
+          ? <button className="btn ghost" onClick={async () => { try { await sendCaptureHere({ assetId: asset.id, label: targetLabel(asset) }); toast(`iPhone photos now go to ${targetLabel(asset)}`); } catch (e) { toast(friendlyError(e), "error"); } }}><Icon name="camera" size={14} /> Send iPhone photos here</button>
+          : <button className="btn ghost" onClick={() => openCapture({ assetId: asset.id, label: targetLabel(asset) })}><Icon name="camera" size={14} /> {capHere ? "iPhone connected" : "Add from iPhone"}</button>)}
         {!selecting && <button className="btn ghost" onClick={async () => { const fs = await pickFile("image/*,application/pdf,.pdf,.jpg,.jpeg,.png,.heic", true); if (fs.length) setPending(fs); }}><Icon name="plus" size={14} /> Add file</button>}
       </div>
       {needs.length > 0 && !selecting && (
@@ -140,9 +142,9 @@ export function Files({ assetId, policyId, kinds: baseKinds, title = "Files", in
           <div className="modal-foot"><button className="pill" onClick={() => setPending(null)}>Cancel</button><button className="btn" disabled={busy} onClick={upload}>{busy ? "Encrypting…" : "Add"}</button></div>
         </Modal>
       )}
-      {combining && <CombineDialog ids={sel} onClose={() => setCombining(false)} onDone={async (ids, name, trash) => {
+      {combining && <CombineDialog ids={sel} kinds={kinds} asset={asset ?? null} siblings={files} onClose={() => setCombining(false)} onDone={async (ids, name, trash, k, rots) => {
         try {
-          await combineAttachments(ids, name, assetId ?? null, policyId ?? null, trash ? "trash" : "keep");
+          await combineAttachments(ids, name, assetId ?? null, policyId ?? null, trash ? "trash" : "keep", k, rots);
           await reload(); toast(`Combined ${ids.length} pages into ${name}.pdf${trash ? ". The separate photos are in the trash for 30 days." : ""}`);
           setCombining(false); setSelecting(false); setSel([]);
         } catch (e) { toast(friendlyError(e), "error"); }
@@ -150,16 +152,22 @@ export function Files({ assetId, policyId, kinds: baseKinds, title = "Files", in
       {want && asset && <NeedDialog need={want} files={files} assetName={asset.name}
         onClose={() => setWant(null)}
         onPick={async () => { const fs = await pickFile("image/*,application/pdf,.pdf,.jpg,.jpeg,.png,.heic", true); if (fs.length) { setKind(want.rule.kind); setDocDate(want.year && want.year !== new Date().getFullYear() ? `${want.year}-12-31` : ""); setPending(fs); setWant(null); } }}
-        onPhone={async () => { setWant(null); if (cap?.active && !capHere) { try { await sendCaptureHere({ assetId: asset.id, label: asset.name }); toast(`iPhone photos now go to ${asset.name}. Then click the photo and choose “${want.rule.kind}”.`); } catch (e) { toast(friendlyError(e), "error"); } } else openCapture({ assetId: asset.id, label: asset.name }); }}
+        onPhone={async () => { setWant(null); if (cap?.active && !capHere) { try { await sendCaptureHere({ assetId: asset.id, label: targetLabel(asset) }); toast(`iPhone photos now go to ${targetLabel(asset)}. On the phone, choose “${want.rule.kind}” under What is it?`); } catch (e) { toast(friendlyError(e), "error"); } } else openCapture({ assetId: asset.id, label: targetLabel(asset) }); }}
         onMark={async (f) => {
           const y = want.year, fy = Number((f.doc_date || f.added_at || "").slice(0, 4));
           const date = y && fy !== y ? `${y}-${String(want.rule.month ?? 1).padStart(2, "0")}-01` : f.doc_date;
-          await saveBatch([{ sql: "UPDATE attachments SET kind=?, doc_date=? WHERE id=?", params: [want.rule.kind, date, f.id] }]);
-          await reload(); toast(`${f.name} is now labelled “${want.rule.kind}”`); setWant(null);
+          const to = autoRename(f, asset, want.rule.kind, files);
+          await saveBatch([{ sql: "UPDATE attachments SET kind=?, doc_date=?, name=? WHERE id=?", params: [want.rule.kind, date, to ?? f.name, f.id] }]);
+          await reload(); toast(`${to ?? f.name} is now labelled “${want.rule.kind}”`); setWant(null);
         }}
         onSkip={async () => { await setSkip(want.rule.kind, true); setWant(null); }} />}
       {filing && <FileItDialog f={filing} onClose={() => setFiling(null)} />}
-      {open && <Viewer f={open} kinds={kinds} onRelabel={async (k) => { await saveBatch([{ sql: "UPDATE attachments SET kind=? WHERE id=?", params: [k, open.id] }]); await reload(); setOpen({ ...open, kind: k }); toast(`Labelled “${k}”`); }} onFile={inbox ? () => { setFiling(open); setOpen(null); } : undefined}
+      {open && <Viewer f={open} kinds={kinds} onRelabel={async (k) => {
+          // Automatic names follow the label: BANK-07-03-photo-1.jpg → BANK-07-03-cert-2.jpg.
+          const to = asset ? autoRename(open, asset, k, files) : null;
+          await saveBatch([{ sql: "UPDATE attachments SET kind=?, name=? WHERE id=?", params: [k, to ?? open.name, open.id] }]);
+          await reload(); setOpen({ ...open, kind: k, name: to ?? open.name }); toast(`Labelled “${k}”` + (to ? `, renamed ${to}` : ""));
+        }} onFile={inbox ? () => { setFiling(open); setOpen(null); } : undefined}
         onRead={(asset || inbox) && /^(image\/|application\/pdf)/.test(open.mime ?? "") ? () => { setReading(open); setOpen(null); } : undefined} onClose={() => setOpen(null)} onDeleted={async () => { await (await backend()).execute("UPDATE attachments SET deleted_at=datetime('now') WHERE id=?", [open.id]); await reload(); setOpen(null); toast("Moved to the trash. You can restore it for 30 days in Settings → Backups & files."); }} />}
       {reading && <ReadDetails key={reading.id} fileName={reading.name} mime={reading.mime} attachmentId={reading.id} asset={asset ?? null}
         load={async () => new Blob([b64decode(await (await backend()).attachmentGet(reading.id)) as BlobPart], { type: reading.mime || "application/octet-stream" })}
@@ -280,35 +288,61 @@ function Viewer({ f, onClose, onDeleted, onFile, onRead, kinds, onRelabel }: { f
 }
 
 
-function CombineDialog({ ids, onClose, onDone }: { ids: string[]; onClose: () => void; onDone: (ids: string[], name: string, trash: boolean) => Promise<void> }) {
+function CombineDialog({ ids, kinds, asset, siblings, onClose, onDone }: {
+  ids: string[]; kinds: string[]; asset: { code: string | null; name: string } | null; siblings: AttachmentMeta[]; onClose: () => void;
+  onDone: (ids: string[], name: string, trash: boolean, kind: string, rots: number[]) => Promise<void>;
+}) {
   const { data } = useApp();
   const [order, setOrder] = useState(ids);
-  const [name, setName] = useState("Scanned document");
+  const [rot, setRot] = useState<Record<string, number>>({});
+  const first = data.attachments.find((x) => x.id === ids[0]);
+  const [kind, setKind] = useState(first && first.kind !== "Photo" ? first.kind : kinds.find((k) => k !== "Photo" && k !== "Other") ?? "PDF");
+  // Name follows the label until you type your own: BANK-07-03-cert-2.
+  // Photos going to the trash don't hold on to their numbers.
+  const auto = (k: string, t: boolean) => asset ? nextFileName(fileBase(asset, k), "pdf", siblings.filter((s) => !(t && ids.includes(s.id))).map((s) => s.name)).replace(/\.pdf$/, "") : "Scanned document";
   const [trash, setTrash] = useState(true);
+  const [name, setName] = useState(() => auto(kind, true));
+  const [typed, setTyped] = useState(false);
   const [busy, setBusy] = useState(false);
   const move = (i: number, d: number) => setOrder((o) => { const n = [...o]; const j = i + d; if (j < 0 || j >= n.length) return o; [n[i], n[j]] = [n[j], n[i]]; return n; });
   return (
     <Modal title="Combine into one PDF" onClose={onClose}>
-      <div className="field"><label>File name</label><input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} /></div>
+      <div className="field"><label>What is it?</label>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>{[...new Set([...kinds.filter((k) => k !== "Photo"), "PDF", "Other"])].map((k) => <button key={k} className={"filter" + (kind === k ? " on" : "")} onClick={() => { setKind(k); if (!typed) setName(auto(k, trash)); }}>{k}</button>)}</div>
+      </div>
+      <div className="field"><label>File name</label><input className="input" value={name} onChange={(e) => { setName(e.target.value); setTyped(true); }} /></div>
       <div className="field"><label>Page order</label>
         <div style={{ border: "1px solid #EEF0F3", borderRadius: 10 }}>
           {order.map((id, i) => {
             const f = data.attachments.find((x) => x.id === id);
+            const r = rot[id] ?? 0;
             return (
               <div key={id} className="setrow">
                 <b style={{ width: 22 }}>{i + 1}</b>
+                {f && <PageThumb f={f} rot={r} />}
                 <span className="ellipsis" style={{ flex: 1 }}>{f?.name}</span>
+                <button className="iconbtn sm" title="Turn a quarter turn" onClick={() => setRot((x) => ({ ...x, [id]: (r + 1) % 4 }))}><Icon name="rotate" size={15} /></button>
                 <button className="iconbtn sm" disabled={i === 0} title="Move up" onClick={() => move(i, -1)}><Icon name="up" size={15} /></button>
                 <button className="iconbtn sm" disabled={i === order.length - 1} title="Move down" onClick={() => move(i, 1)}><Icon name="down" size={15} /></button>
               </div>
             );
           })}
         </div>
+        <div className="mut" style={{ fontSize: 12.5, marginTop: 6 }}>Photos are turned upright automatically. Use the turn button for a page that's still sideways.</div>
       </div>
-      <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13.5 }}><input type="checkbox" checked={trash} onChange={(e) => setTrash(e.target.checked)} /> Move the separate photos to the trash afterwards</label>
+      <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13.5 }}><input type="checkbox" checked={trash} onChange={(e) => { setTrash(e.target.checked); if (!typed) setName(auto(kind, e.target.checked)); }} /> Move the separate photos to the trash afterwards</label>
       <div className="modal-foot"><button className="pill" onClick={onClose}>Cancel</button>
-        <button className="btn" disabled={busy || !name.trim()} onClick={async () => { setBusy(true); await onDone(order, name.trim(), trash); setBusy(false); }}>{busy ? "Combining…" : `Make a ${order.length}-page PDF`}</button></div>
+        <button className="btn" disabled={busy || !name.trim()} onClick={async () => { setBusy(true); await onDone(order, name.trim(), trash, kind, order.map((id) => rot[id] ?? 0)); setBusy(false); }}>{busy ? "Combining…" : `Make a ${order.length}-page PDF`}</button></div>
     </Modal>
+  );
+}
+
+function PageThumb({ f, rot }: { f: AttachmentMeta; rot: number }) {
+  const url = useThumbUrl(f, true);
+  return (
+    <span style={{ width: 40, height: 40, display: "grid", placeItems: "center", background: "#F3F4F6", borderRadius: 6, overflow: "hidden", flex: "none" }}>
+      {url && <img src={url} alt="" style={{ maxWidth: 40, maxHeight: 40, transform: `rotate(${rot * 90}deg)`, transition: "transform .15s" }} />}
+    </span>
   );
 }
 
@@ -328,7 +362,12 @@ function FileItDialog({ f, onClose }: { f: AttachmentMeta; onClose: () => void }
         </>
       )}
       <div className="modal-foot"><button className="pill" onClick={onClose}>Cancel</button>
-        <button className="btn" disabled={!a} onClick={async () => { await saveBatch([{ sql: "UPDATE attachments SET asset_id=?, kind=? WHERE id=?", params: [a!.id, kind, f.id] }]); await reload(); toast(`Moved to ${a!.name}`); onClose(); }}>Move here</button></div>
+        <button className="btn" disabled={!a} onClick={async () => {
+          // Photos from the phone's Inbox get the asset's name pattern: HOUSE-01-title-1.jpg.
+          const to = autoRename(f, a!, kind, data.attachments.filter((x) => x.asset_id === a!.id));
+          await saveBatch([{ sql: "UPDATE attachments SET asset_id=?, kind=?, name=? WHERE id=?", params: [a!.id, kind, to ?? f.name, f.id] }]);
+          await reload(); toast(`Moved to ${a!.name}` + (to ? ` as ${to}` : "")); onClose();
+        }}>Move here</button></div>
     </Modal>
   );
 }

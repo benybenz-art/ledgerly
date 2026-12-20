@@ -5,7 +5,9 @@ import qrcode from "qrcode-generator";
 import { useApp } from "../lib/store";
 import { backend, b64decode, b64encode, friendlyError, type CaptureStatus } from "../lib/db";
 import { imagesToPdf } from "../lib/pdf";
-import { uid } from "../lib/format";
+import { uid, today } from "../lib/format";
+import { phoneCatalog } from "../lib/capturecatalog";
+import { nextFileName } from "../lib/naming";
 import { saveBatch } from "../lib/repo";
 import { Icon } from "./Icon";
 import { Modal } from "./ui";
@@ -35,15 +37,18 @@ export function useCaptureStatus(): CaptureStatus | null {
   return s;
 }
 
-/** Combine received photos into one PDF attachment, in order, and drop the single photos. */
-export async function combineAttachments(ids: string[], name: string, assetId: string | null, policyId: string | null, dropOriginals: "delete" | "trash" | "keep") {
+/**
+ * Combine received photos into one PDF attachment, in order, and drop the single photos.
+ * `rots` = extra quarter turns per page (same order as ids). Photos are turned upright first.
+ */
+export async function combineAttachments(ids: string[], name: string, assetId: string | null, policyId: string | null, dropOriginals: "delete" | "trash" | "keep", kind = "PDF", rots: number[] = []) {
   const b = await backend();
   const rows = await b.query(`SELECT id, mime FROM attachments WHERE id IN (${ids.map(() => "?").join(",")})`, ids);
   const mimeOf = new Map(rows.map((r) => [r.id, r.mime]));
   const images = [];
-  for (const id of ids) images.push({ bytes: b64decode(await b.attachmentGet(id)), mime: String(mimeOf.get(id) ?? "image/jpeg") });
+  for (const [i, id] of ids.entries()) images.push({ bytes: b64decode(await b.attachmentGet(id)), mime: String(mimeOf.get(id) ?? "image/jpeg"), rot: rots[i] ?? 0 });
   const pdf = await imagesToPdf(images);
-  await b.attachmentPut({ id: uid(), asset_id: assetId, policy_id: policyId, name: name.endsWith(".pdf") ? name : name + ".pdf", kind: "PDF", mime: "application/pdf", doc_date: null, data_b64: b64encode(pdf) });
+  await b.attachmentPut({ id: uid(), asset_id: assetId, policy_id: policyId, name: name.endsWith(".pdf") ? name : name + ".pdf", kind, mime: "application/pdf", doc_date: null, data_b64: b64encode(pdf) });
   if (dropOriginals === "delete") await saveBatch(ids.map((id) => ({ sql: "DELETE FROM attachments WHERE id=?", params: [id] })));
   if (dropOriginals === "trash") await saveBatch(ids.map((id) => ({ sql: "UPDATE attachments SET deleted_at=datetime('now') WHERE id=?", params: [id] })));
 }
@@ -89,10 +94,18 @@ export function CaptureHost() {
       if (e.type === "received") {
         refresh();
         publish(await b.captureStatus());
+      } else if (e.type === "target") {
+        publish(await b.captureStatus());
       } else if (e.type === "group_done") {
         try {
-          await combineAttachments(e.ids, `Scan ${new Date().toISOString().slice(0, 16).replace("T", " ")}`, e.asset_id, null, "delete");
-          toast(`${e.ids.length} pages combined into one PDF`);
+          // BANK-07-03-cert-2.pdf: next number after the files already on the asset.
+          let name = `Scan ${new Date().toISOString().slice(0, 16).replace("T", " ")}`;
+          if (e.base && e.asset_id) {
+            const names = (await b.query("SELECT name FROM attachments WHERE asset_id=? AND deleted_at IS NULL", [e.asset_id])).map((r) => String(r.name));
+            name = nextFileName(e.base, "pdf", names);
+          }
+          await combineAttachments(e.ids, name, e.asset_id, null, "delete", e.kind || "PDF");
+          toast(`${e.ids.length} pages combined into ${name.endsWith(".pdf") ? name : name + ".pdf"}`);
         } catch (err) {
           toast("Couldn't combine into a PDF: " + friendlyError(err) + ". The photos were kept.", "error");
         }
@@ -100,11 +113,22 @@ export function CaptureHost() {
       } else if (e.type === "ended") {
         publish({ active: false, url: null, target: null, received: 0, idle_seconds: 0 });
         setShow(false);
-        if (e.reason === "idle") toast("The iPhone session closed after 10 minutes without photos.");
+        if (e.reason === "idle") toast("The iPhone session closed after 30 minutes without photos.");
       }
     })).then((u) => { off = u; });
     return () => { off?.(); window.clearTimeout(timer); };
   }, [isDesktop]);
+
+  // The phone's asset list: sent when the session starts and whenever the data changes
+  // (so a document that just arrived stops showing as missing).
+  const active0 = !!status?.active;
+  useEffect(() => {
+    if (!active0 || !isDesktop) return;
+    const t = window.setTimeout(() => {
+      backend().then((b) => b.captureCatalog(JSON.stringify(phoneCatalog(data, today())))).catch(() => {});
+    }, 200);
+    return () => window.clearTimeout(t);
+  }, [active0, isDesktop, data]);
 
   const done = async () => {
     await (await backend()).captureStop();
@@ -155,7 +179,7 @@ export function CaptureHost() {
                   <li>They appear here, encrypted, as they arrive.</li>
                 </ol>
                 <div className="mut" style={{ fontSize: 12.5 }}>
-                  Your phone and this computer must be on the same Wi-Fi (guest networks often block this). The connection is open only while this session runs and closes after 10 minutes without photos.
+                  Your phone and this computer must be on the same Wi-Fi (guest networks often block this). The connection is open only while this session runs and closes after 30 minutes without photos. The phone can see your asset IDs and names (to pick from), never values or account numbers.
                   {status.received ? <> <b>{status.received} received.</b></> : null}
                 </div>
               </div>
@@ -166,7 +190,7 @@ export function CaptureHost() {
           </label>
           {inboxCount > 0 && status?.target?.asset_id == null && <div className="mut" style={{ fontSize: 12.5 }}>{inboxCount} file{inboxCount === 1 ? "" : "s"} waiting in the Inbox on the Overview.</div>}
           <div className="modal-foot">
-            {active && <span className="mut" style={{ fontSize: 12.5, marginRight: "auto" }}>Tip: open another asset and click “Send iPhone photos here”. No new scan needed.</span>}
+            {active && <span className="mut" style={{ fontSize: 12.5, marginRight: "auto" }}>Tip: keep the phone page open and tap “Change” on it to pick the next asset. No new scan needed.</span>}
             <button className="pill" onClick={() => setShow(false)}>{active ? "Hide" : "Close"}</button>
             {active && <button className="btn" onClick={done}>Done</button>}
           </div>
