@@ -16,6 +16,29 @@ export type CaptureEvent =
   | { type: "group_done"; group: string; ids: string[]; asset_id: string | null; kind?: string | null; base?: string | null }
   | { type: "target"; asset_id: string | null; label: string }
   | { type: "ended"; reason: string };
+/** Sync between computers through a cloud folder (src-tauri/src/sync.rs). */
+export interface SyncStatus {
+  enabled: boolean;
+  folder: string | null;
+  folder_found: boolean;
+  this_computer: string;
+  /** empty: nothing sent yet; same: up to date; newer: the other computer saved newer data; syncing: still downloading */
+  remote: "empty" | "same" | "newer" | "syncing";
+  saved_by: string | null;
+  saved_at: string | null;
+  saved_by_me: boolean;
+  saved_with: string | null;
+  local_changes: boolean;
+  conflict: boolean;
+  other_open: { computer: string; seen_at: string; minutes_ago: number; stale: boolean } | null;
+  conflict_copies: string[];
+  last_sync_at: string | null;
+  error: string | null;
+  reloaded: boolean;
+}
+/** Choices after a sync warning on the lock screen. */
+export interface UnlockSync { ignore_open?: boolean; ignore_waiting?: boolean; ignore_missing?: boolean; keep?: "theirs" | "mine" }
+export interface SyncFolderInfo { folder: string; has_data: boolean; saved_by: string | null; saved_at: string | null; inside_app: boolean }
 export interface QuickStatus { available: boolean; kind: string; armed: boolean; unlocked: boolean }
 export interface FilesStatus { referenced: number; present: number; missing: string[]; bytes: number; db_bytes: number }
 
@@ -23,7 +46,7 @@ export interface Backend {
   isDesktop: boolean;
   status(): Promise<VaultStatus>;
   create(password: string): Promise<string>;
-  unlock(password: string): Promise<void>;
+  unlock(password: string, sync?: UnlockSync): Promise<void>;
   recover(recoveryKey: string, newPassword: string): Promise<void>;
   changePassword(oldPw: string, newPw: string): Promise<void>;
   newRecoveryKey(password: string): Promise<string>;
@@ -42,7 +65,14 @@ export interface Backend {
   /** Touch ID / Windows Hello (kept for this run of the app only). */
   quickStatus(): Promise<QuickStatus>;
   quickSet(enabled: boolean): Promise<boolean>;
-  quickUnlock(): Promise<void>;
+  quickUnlock(sync?: UnlockSync): Promise<void>;
+  syncStatus(): Promise<SyncStatus>;
+  /** Send changes / bring in the other computer's (while unlocked). */
+  syncNow(): Promise<SyncStatus>;
+  syncInspect(path: string): Promise<SyncFolderInfo>;
+  /** "send": put this computer's data in the folder. "use": bring the folder's data here (needs its password). */
+  syncSetup(folder: string, mode: "send" | "use", password?: string): Promise<SyncStatus>;
+  syncOff(): Promise<SyncStatus>;
   /** Add from iPhone: show the QR (starts or retargets the session). */
   captureStart(assetId: string | null, label: string, keepOriginal: boolean): Promise<CaptureStatus>;
   captureSwitch(assetId: string | null, label: string): Promise<CaptureStatus>;
@@ -78,6 +108,10 @@ export function friendlyError(e: unknown): string {
   if (s.includes("WRONG_SECRET")) return "That password or key doesn't match.";
   if (s.includes("LOCKED")) return "Ledgerly is locked.";
   if (s.includes("NEED_PASSWORD")) return "Type your password this time.";
+  if (s.includes("SYNC_FOLDER_MISSING")) return "The sync folder can't be found. Is OneDrive (or your cloud drive) running?";
+  if (s.includes("SYNC_WAITING")) return "Newer data from your other computer is still downloading into the sync folder.";
+  if (s.includes("SYNC_CONFLICT")) return "Both computers changed your data since they last matched. Lock Ledgerly and unlock again to choose which to keep.";
+  if (s.includes("SYNC_OPEN_ELSEWHERE")) return "Ledgerly is open on your other computer.";
   if (s.includes("QUICK_FAILED")) return /cancel/i.test(s) ? "Cancelled. Type your password, or try again." : "That didn't work. Type your password, or try again.";
   return s;
 }
@@ -89,7 +123,7 @@ async function tauriBackend(): Promise<Backend> {
     isDesktop: true,
     status: () => invoke("vault_status"),
     create: (password) => invoke("vault_create", { password }),
-    unlock: (password) => invoke("vault_unlock", { password }),
+    unlock: (password, sync) => invoke("vault_unlock", { password, sync: sync ?? null }),
     recover: (recoveryKey, newPassword) => invoke("vault_recover", { recoveryKey, newPassword }),
     changePassword: (oldPassword, newPassword) => invoke("vault_change_password", { oldPassword, newPassword }),
     newRecoveryKey: (password) => invoke("vault_new_recovery_key", { password }),
@@ -107,7 +141,12 @@ async function tauriBackend(): Promise<Backend> {
     priceFetch: (source, symbol, date, latest) => invoke("price_fetch", { source, symbol, date, latest }),
     quickStatus: () => invoke("quick_unlock_status"),
     quickSet: (enabled) => invoke("quick_unlock_set", { enabled }),
-    quickUnlock: () => invoke("vault_quick_unlock"),
+    quickUnlock: (sync) => invoke("vault_quick_unlock", { sync: sync ?? null }),
+    syncStatus: () => invoke("sync_status"),
+    syncNow: () => invoke("sync_now"),
+    syncInspect: (path) => invoke("sync_inspect_folder", { path }),
+    syncSetup: (folder, mode, password) => invoke("sync_setup", { folder, mode, password: password ?? null }),
+    syncOff: () => invoke("sync_off"),
     captureStart: (assetId, label, keepOriginal) => invoke("capture_start", { assetId, label, keepOriginal }),
     captureSwitch: (assetId, label) => invoke("capture_switch", { assetId, label }),
     captureStop: () => invoke("capture_stop"),
@@ -225,6 +264,15 @@ async function browserBackend(): Promise<Backend> {
     quickUnlock: async () => {
       throw new Error("NEED_PASSWORD");
     },
+    syncStatus: async () => syncOffStatus,
+    syncNow: async () => syncOffStatus,
+    syncInspect: async () => {
+      throw new Error("Sync works in the desktop app.");
+    },
+    syncSetup: async () => {
+      throw new Error("Sync works in the desktop app.");
+    },
+    syncOff: async () => syncOffStatus,
     captureStart: async () => {
       throw new Error("Adding from iPhone works in the desktop app.");
     },
@@ -257,6 +305,11 @@ async function browserBackend(): Promise<Backend> {
     },
   };
 }
+
+const syncOffStatus: SyncStatus = {
+  enabled: false, folder: null, folder_found: false, this_computer: "this browser", remote: "empty", saved_by: null, saved_at: null, saved_by_me: false, saved_with: null,
+  local_changes: false, conflict: false, other_open: null, conflict_copies: [], last_sync_at: null, error: null, reloaded: false,
+};
 
 let backendP: Promise<Backend> | null = null;
 export function backend(): Promise<Backend> {

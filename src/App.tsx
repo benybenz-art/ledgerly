@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { backend, friendlyError } from "./lib/db";
+import { backend, friendlyError, type SyncStatus } from "./lib/db";
+import { syncLine, newerApp } from "./lib/sync";
 import { ensureSchema, loadAll, saveSetting } from "./lib/repo";
 import type { Data } from "./lib/types";
 import { AppCtx, type Route } from "./lib/store";
@@ -45,6 +46,7 @@ export default function App() {
   const [toastMsg, setToast] = useState<{ msg: string; kind: string } | null>(null);
   const [lastBackup, setLastBackup] = useState<string | null>(null);
   const toastTimer = useRef<number>(0);
+  const [sync, setSync] = useState<SyncStatus | null>(null);
 
   useEffect(() => {
     (async () => {
@@ -113,9 +115,32 @@ export default function App() {
     }
   }, []);
 
+  // Sync between computers: every 2 minutes while open, send changes (and keep the
+  // "open on this computer" note fresh); bring in the other computer's newer data
+  // when nothing changed here.
+  const syncTick = useCallback(async () => {
+    const b = await backend();
+    if (!b.isDesktop) return;
+    const s = await b.syncNow().catch(() => null);
+    if (!s) return;
+    setSync(s.enabled ? s : null);
+    if (s.reloaded) {
+      await ensureSchema();
+      setData(await loadAll());
+      toast(`Brought in the latest changes from ${s.saved_by ?? "your other computer"}.`);
+    }
+  }, [toast]);
+  useEffect(() => {
+    if (phase !== "open") return;
+    syncTick();
+    const t = window.setInterval(syncTick, 120000);
+    return () => window.clearInterval(t);
+  }, [phase, syncTick]);
+
   const lock = useCallback(async () => {
     const b = await backend();
-    await b.lock();
+    await b.lock(); // also sends the latest data to the sync folder
+    setSync(null);
     setData(null);
     setExists(true);
     setPhase("locked");
@@ -215,6 +240,12 @@ export default function App() {
     ["settings", "cog", "Settings"],
   ];
   const active = route.name === "asset" ? "assets" : route.name;
+  const sl = syncLine(sync);
+  const newer = newerApp(sync, __APP_VERSION__);
+  const syncWarn = sync?.conflict
+    ? `Your other computer saved changes while this one also has unsent changes. Lock Ledgerly, then unlock to choose which to keep.`
+    : sl?.tone === "warn" ? sl.text
+    : newer ? `${sync?.saved_by ?? "Your other computer"} uses Ledgerly ${newer}. Update this computer to the same version.` : null;
   const dueCount = dueSoon(data, today()).filter((u) => u.days <= 7).length;
 
   return (
@@ -231,11 +262,16 @@ export default function App() {
           <div className="grow" />
           <div className="secure">
             <b><Icon name="shield" size={15} color="#6EE7B7" /> Encrypted &amp; offline</b>
-            {isDesktop ? <>Stored only on this computer.<br />{lastBackup ? "Backed up today" : "Backup pending"}</> : <>Browser preview: data is not saved.</>}
+            {isDesktop ? <>{sync ? "Synced through your cloud folder." : "Stored only on this computer."}<br />{lastBackup ? "Backed up today" : "Backup pending"}</> : <>Browser preview: data is not saved.</>}
           </div>
           <button className="nav" style={{ marginTop: 8 }} onClick={lock}><Icon name="lock" />Lock now</button>
         </aside>
         <main className="main" ref={mainRef} tabIndex={-1} key={route.name + ("id" in route ? route.id : "")}>
+          {syncWarn && (
+            <div className="sync-line warn sync-banner" role="button" style={{ cursor: "pointer" }} onClick={() => setRoute({ name: "settings", tab: "sync" })}>
+              <Icon name="refresh" size={14} /> <span>{syncWarn}</span>
+            </div>
+          )}
           {route.name === "overview" && <Overview />}
           {route.name === "assets" && <Assets />}
           {route.name === "asset" && <AssetDetail key={route.id + (route.open ?? "")} id={route.id} open={route.open} />}

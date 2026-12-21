@@ -20,6 +20,15 @@ A private, offline desktop app for tracking what you own (bank accounts, investm
 
 `ledgerly.db` (encrypted data), `vault.json` (wrapped key) and `backups/` (daily encrypted copies, last 10). Backups made with "Back up now" to your own folder are single `.ledgerly` files that open with the password in use when they were made.
 
+### Using two computers (Settings → Sync between computers)
+
+Pick a folder that OneDrive, Google Drive or Dropbox keeps in sync on both computers. Each computer keeps working on its own copy above; the live database is never inside the cloud folder (sync clients can damage a SQLite file that changes while they copy it). Instead:
+
+- On lock, quit, and every 2 minutes while open, Ledgerly puts a finished copy in `<folder>/Ledgerly/`: photos (`files/`) first, then `vault.json` and `ledgerly.db` (written under a `.tmp` name and renamed), then `ledgerly-sync.json`, which records who saved it, when, and the data's fingerprint.
+- On unlock, if the other computer saved something newer, Ledgerly brings it in (a `Before-sync-…` backup of this computer's copy is kept first, newest 10).
+- It warns instead of opening when Ledgerly is still open on the other computer (`ledgerly-open.json`, refreshed every 2 minutes, ignored after 10), when the newest copy hasn't fully downloaded (fingerprints don't match), or when both computers changed the data (you choose which to keep; the other is kept as a backup).
+- Everything in the folder is already encrypted; the password is never stored there. `sync-state.json` beside the vault remembers the folder and what this computer last saw.
+
 ## Installing
 
 Installers are built by GitHub Actions on every push to `main` and attached to the latest release of this repository.
