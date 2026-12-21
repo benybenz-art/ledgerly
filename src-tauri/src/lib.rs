@@ -24,6 +24,8 @@ mod files;
 use files::{FileKeys, FILES_DIR, FOLDER_FILES_DIR};
 pub mod capture;
 mod prices;
+mod sync;
+use sync::{LocalState, Remote, SyncStatus};
 use std::sync::Arc;
 use tauri::Emitter;
 
@@ -32,6 +34,7 @@ const VAULT_FILE: &str = "vault.json";
 const BACKUP_MAGIC: &[u8] = b"LEDGERLY-BACKUP-1\n"; // data only
 const BACKUP_MAGIC2: &[u8] = b"LEDGERLY-BACKUP-2\n"; // data + vault files
 const AUTO_BACKUPS_KEPT: usize = 10;
+const SYNC_BACKUPS_KEPT: usize = 10;
 
 type CmdResult<T> = Result<T, String>;
 
@@ -129,6 +132,12 @@ struct Vault {
     /// Kept after locking only when "Unlock with Touch ID / Windows Hello" is on;
     /// lives in memory only, so a restart always needs the password.
     quick: Option<[u8; 32]>,
+    /// Sync through a cloud folder (see sync.rs).
+    sync: LocalState,
+    /// When this unlock began (for the "open on this computer" note).
+    opened_at: Option<String>,
+    /// The last sync problem, shown on the lock screen and in Settings.
+    sync_error: Option<String>,
 }
 
 impl Vault {
@@ -214,12 +223,12 @@ fn vault_create(state: State<AppState>, password: String) -> CmdResult<String> {
 }
 
 #[tauri::command]
-fn vault_unlock(state: State<AppState>, password: String) -> CmdResult<()> {
+fn vault_unlock(state: State<AppState>, password: String, sync: Option<UnlockSync>) -> CmdResult<()> {
     let mut v = state.0.lock().map_err(err)?;
-    let vf = read_vault_file(&v.dir)?;
-    let master = unwrap(&vf.password, &password)?;
+    let master = prepare_open(&mut v, Some(&password), None, &sync.unwrap_or_default())?;
     let conn = open_db(&v.dir.join(DB_FILE), &master)?;
     v.open_with(conn, &master);
+    after_open(&mut v);
     Ok(())
 }
 
@@ -235,6 +244,7 @@ fn vault_recover(state: State<AppState>, recovery_key: String, new_password: Str
     vf.password = wrap(&master, &new_password)?;
     write_atomic(&v.dir.join(VAULT_FILE), serde_json::to_string_pretty(&vf).map_err(err)?.as_bytes())?;
     v.open_with(conn, &master);
+    after_open(&mut v);
     Ok(())
 }
 
@@ -267,7 +277,7 @@ fn vault_lock(state: State<AppState>, cap: State<CaptureState>) -> CmdResult<()>
         s.stop(); // locking ends the phone session too
     }
     let mut v = state.0.lock().map_err(err)?;
-    v.close();
+    close_and_send(&mut v);
     Ok(())
 }
 
@@ -542,7 +552,7 @@ fn quick_unlock_set(state: State<AppState>, enabled: bool) -> CmdResult<bool> {
 /// Unlock after Touch ID / Windows Hello confirms it's you. The system shows the prompt;
 /// the key never leaves this process.
 #[tauri::command]
-async fn vault_quick_unlock(app: tauri::AppHandle) -> CmdResult<()> {
+async fn vault_quick_unlock(app: tauri::AppHandle, sync: Option<UnlockSync>) -> CmdResult<()> {
     use tauri_plugin_biometry::{AuthOptions, BiometryExt};
     let master = {
         let state = app.state::<AppState>();
@@ -554,8 +564,10 @@ async fn vault_quick_unlock(app: tauri::AppHandle) -> CmdResult<()> {
         .map_err(|e| format!("QUICK_FAILED: {e}"))?;
     let state = app.state::<AppState>();
     let mut v = state.0.lock().map_err(err)?;
+    let master = prepare_open(&mut v, None, Some(master), &sync.unwrap_or_default())?;
     let conn = open_db(&v.dir.join(DB_FILE), &master)?;
     v.open_with(conn, &master);
+    after_open(&mut v);
     Ok(())
 }
 
@@ -672,12 +684,17 @@ fn capture_status(cap: State<CaptureState>) -> CmdResult<capture::Status> {
 fn make_backup_bytes(dir: &Path) -> CmdResult<Vec<u8>> {
     let vault = fs::read(dir.join(VAULT_FILE)).map_err(err)?;
     let db = fs::read(dir.join(DB_FILE)).map_err(err)?;
+    Ok(backup_bytes_from(&vault, &db))
+}
+
+/// A data-only backup (format 1) from a vault file and database.
+fn backup_bytes_from(vault: &[u8], db: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(db.len() + vault.len() + 64);
     out.extend_from_slice(BACKUP_MAGIC);
     out.extend_from_slice(&(vault.len() as u64).to_le_bytes());
-    out.extend_from_slice(&vault);
-    out.extend_from_slice(&db);
-    Ok(out)
+    out.extend_from_slice(vault);
+    out.extend_from_slice(db);
+    out
 }
 
 /// "Everything" backup: data plus every vault file (copied still encrypted).
@@ -793,6 +810,21 @@ fn prune_backups(dir: &Path) {
     }
 }
 
+/// Copies kept before sync replaced data on this computer: the newest few are enough,
+/// since the other computer and the sync folder hold the rest.
+fn prune_sync_backups(dir: &Path) {
+    if let Ok(rd) = fs::read_dir(dir) {
+        let mut files: Vec<PathBuf> = rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.file_name().map(|n| n.to_string_lossy().starts_with("Before-sync-")).unwrap_or(false))
+            .collect();
+        files.sort();
+        while files.len() > SYNC_BACKUPS_KEPT {
+            let _ = fs::remove_file(files.remove(0));
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct BackupInfo {
     path: String,
@@ -897,7 +929,297 @@ fn backup_restore(state: State<AppState>, path: String, password: String) -> Cmd
     }
     let conn = open_db(&v.dir.join(DB_FILE), &master)?;
     v.open_with(conn, &master);
+    after_open(&mut v);
     Ok(())
+}
+
+// ---------- sync between computers (see sync.rs) ----------
+
+/// Choices made on the lock screen after a sync warning.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct UnlockSync {
+    /// Open even though Ledgerly looks open on the other computer.
+    ignore_open: bool,
+    /// Open this computer's copy although newer data is still downloading.
+    ignore_waiting: bool,
+    /// Open without syncing: the sync folder can't be found.
+    ignore_missing: bool,
+    /// Both computers changed the data: "theirs" or "mine".
+    keep: Option<String>,
+}
+
+fn local_master(dir: &Path, password: Option<&str>, quick: Option<[u8; 32]>) -> CmdResult<[u8; 32]> {
+    if let Some(q) = quick {
+        return Ok(q);
+    }
+    unwrap(&read_vault_file(dir)?.password, password.unwrap_or(""))
+}
+
+/// The sync folder's data, checked to open with this password (or the Touch ID key).
+fn fetch_remote(v: &Vault, password: Option<&str>, quick: Option<[u8; 32]>) -> CmdResult<(sync::Manifest, Vec<u8>, Vec<u8>, [u8; 32])> {
+    let folder = v.sync.folder().ok_or("Sync is off.")?;
+    let (m, db, vault) = sync::read_remote(&folder)?;
+    let vf: VaultFile = serde_json::from_slice(&vault).map_err(err)?;
+    let master = match quick {
+        Some(q) => q,
+        None => unwrap(&vf.password, password.unwrap_or(""))?,
+    };
+    let probe = v.dir.join("sync-probe.db");
+    fs::write(&probe, &db).map_err(err)?;
+    let ok = open_db(&probe, &master).map(drop);
+    let _ = fs::remove_file(&probe);
+    if ok.is_err() {
+        // Touch ID holds this computer's key; data made with another key needs the password.
+        return Err(if quick.is_some() { "NEED_PASSWORD".into() } else { "WRONG_SECRET".into() });
+    }
+    Ok((m, db, vault, master))
+}
+
+/// Replace this computer's data with the folder's (a backup of the current data is kept).
+/// The database must be closed.
+fn install_remote(v: &mut Vault, m: &sync::Manifest, db: &[u8], vault: &[u8], master: &[u8; 32]) -> CmdResult<usize> {
+    let backups = v.dir.join("backups");
+    fs::create_dir_all(&backups).map_err(err)?;
+    if v.dir.join(VAULT_FILE).exists() && v.dir.join(DB_FILE).exists() {
+        write_atomic(&backups.join(format!("Before-sync-{}", backup_name())), &make_backup_bytes(&v.dir)?)?;
+        prune_sync_backups(&backups);
+    }
+    write_atomic(&v.dir.join(DB_FILE), db)?;
+    write_atomic(&v.dir.join(VAULT_FILE), vault)?;
+    let folder = v.sync.folder().ok_or("Sync is off.")?;
+    let failed = sync::bring_in_files(&folder, &v.dir, &FileKeys::from_master(master));
+    v.sync.base = Some(m.db_hash.clone());
+    v.sync.last_sync_at = Some(sync::now());
+    v.sync.save(&v.dir)?;
+    Ok(failed)
+}
+
+/// "Keep this computer's data": the folder's copy is kept as a backup here, then replaced
+/// at the next send.
+fn keep_mine(v: &mut Vault) -> CmdResult<()> {
+    let folder = v.sync.folder().ok_or("Sync is off.")?;
+    let (m, db, vault) = sync::read_remote(&folder)?;
+    let backups = v.dir.join("backups");
+    fs::create_dir_all(&backups).map_err(err)?;
+    let who: String = m.saved_by.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    write_atomic(&backups.join(format!("Before-sync-from-{}-{}", who, backup_name())), &backup_bytes_from(&vault, &db))?;
+    v.sync.base = Some(m.db_hash);
+    v.sync.save(&v.dir)
+}
+
+/// Before opening the database: bring in newer data from the sync folder when that's
+/// safe, or stop with a SYNC_* code the lock screen explains. Returns the key to open with.
+fn prepare_open(v: &mut Vault, password: Option<&str>, quick: Option<[u8; 32]>, choice: &UnlockSync) -> CmdResult<[u8; 32]> {
+    if v.sync.folder().is_none() {
+        return local_master(&v.dir, password, quick);
+    }
+    let s = sync::inspect(&v.sync, &v.dir.join(DB_FILE));
+    if !s.folder_found {
+        return if choice.ignore_missing { local_master(&v.dir, password, quick) } else { Err("SYNC_FOLDER_MISSING".into()) };
+    }
+    if s.other_open.as_ref().map(|o| !o.stale).unwrap_or(false) && !choice.ignore_open {
+        return Err("SYNC_OPEN_ELSEWHERE".into());
+    }
+    match s.remote {
+        Remote::Syncing if !choice.ignore_waiting => Err("SYNC_WAITING".into()),
+        Remote::Newer => {
+            if s.local_changes {
+                match choice.keep.as_deref() {
+                    Some("mine") => {
+                        let master = local_master(&v.dir, password, quick)?;
+                        keep_mine(v)?;
+                        return Ok(master);
+                    }
+                    Some("theirs") => {}
+                    _ => return Err("SYNC_CONFLICT".into()),
+                }
+            }
+            let (m, db, vault, master) = fetch_remote(v, password, quick)?;
+            v.sync_error = match install_remote(v, &m, &db, &vault, &master)? {
+                0 => None,
+                n => Some(format!("{n} photo or file{} from the sync folder could not be read.", if n == 1 { "" } else { "s" })),
+            };
+            Ok(master)
+        }
+        _ => local_master(&v.dir, password, quick),
+    }
+}
+
+fn after_open(v: &mut Vault) {
+    let t = sync::now();
+    sync::mark_open(&v.sync, &t);
+    v.opened_at = Some(t);
+}
+
+/// Send this computer's data to the sync folder if it changed. Needs the database open.
+fn send(v: &mut Vault) -> CmdResult<()> {
+    if v.sync.folder().is_none() || v.conn.is_none() {
+        return Ok(());
+    }
+    let s = sync::inspect(&v.sync, &v.dir.join(DB_FILE));
+    if !s.folder_found {
+        return Err("SYNC_FOLDER_MISSING".into());
+    }
+    match s.remote {
+        Remote::Newer => return Err("SYNC_CONFLICT".into()),
+        Remote::Syncing => return Err("SYNC_WAITING".into()),
+        Remote::Same if !s.local_changes => return Ok(()),
+        _ => {}
+    }
+    let names = referenced_blobs(conn!(v))?;
+    let keys = keys!(v).clone();
+    let dir = v.dir.clone();
+    sync::publish(&mut v.sync, &dir, DB_FILE, VAULT_FILE, &keys, &names, env!("CARGO_PKG_VERSION"))
+}
+
+/// Lock / quit: send the latest data, then say this computer no longer has it open.
+fn close_and_send(v: &mut Vault) {
+    if v.conn.is_some() {
+        v.sync_error = send(v).err();
+        sync::mark_closed(&v.sync);
+    }
+    v.opened_at = None;
+    v.close();
+}
+
+fn status_of(v: &Vault) -> SyncStatus {
+    let mut s = sync::inspect(&v.sync, &v.dir.join(DB_FILE));
+    s.error = v.sync_error.clone();
+    s
+}
+
+#[tauri::command]
+fn sync_status(state: State<AppState>) -> CmdResult<SyncStatus> {
+    let v = state.0.lock().map_err(err)?;
+    Ok(status_of(&v))
+}
+
+/// Every few minutes while unlocked, and from "Sync now": keep the "open" note fresh,
+/// send changes, and bring in the other computer's changes when this one has none.
+#[tauri::command]
+fn sync_now(state: State<AppState>) -> CmdResult<SyncStatus> {
+    let mut v = state.0.lock().map_err(err)?;
+    if v.sync.folder().is_none() || v.conn.is_none() {
+        return Ok(status_of(&v));
+    }
+    let opened = v.opened_at.clone().unwrap_or_else(sync::now);
+    sync::mark_open(&v.sync, &opened);
+    let mut reloaded = false;
+    let s = sync::inspect(&v.sync, &v.dir.join(DB_FILE));
+    v.sync_error = if s.folder_found && s.remote == Remote::Newer && !s.local_changes {
+        // The other computer saved newer data and nothing changed here: switch to it now.
+        let master = v.master.ok_or("LOCKED")?;
+        match fetch_remote(&v, None, Some(master)) {
+            Ok((m, db, vault, master)) => {
+                v.conn = None; // close the file before replacing it
+                let r = install_remote(&mut v, &m, &db, &vault, &master);
+                let conn = open_db(&v.dir.join(DB_FILE), &master)?;
+                v.open_with(conn, &master);
+                reloaded = r.is_ok();
+                r.err()
+            }
+            Err(e) => Some(e),
+        }
+    } else {
+        send(&mut v).err()
+    };
+    let mut out = status_of(&v);
+    out.reloaded = reloaded;
+    Ok(out)
+}
+
+#[derive(Serialize)]
+struct FolderInfo {
+    /// Where Ledgerly's files would go (a "Ledgerly" folder inside the one picked).
+    folder: String,
+    has_data: bool,
+    saved_by: Option<String>,
+    saved_at: Option<String>,
+    /// The picked folder is Ledgerly's own folder on this computer: not allowed.
+    inside_app: bool,
+}
+
+#[tauri::command]
+fn sync_inspect_folder(state: State<AppState>, path: String) -> CmdResult<FolderInfo> {
+    let v = state.0.lock().map_err(err)?;
+    let folder = sync::resolve_folder(Path::new(&path));
+    let m = sync::read_manifest(&folder);
+    Ok(FolderInfo {
+        folder: folder.to_string_lossy().to_string(),
+        has_data: sync::has_data(&folder),
+        saved_by: m.as_ref().map(|m| m.saved_by.clone()),
+        saved_at: m.map(|m| m.saved_at),
+        inside_app: folder.starts_with(&v.dir) || v.dir.starts_with(&folder),
+    })
+}
+
+/// Turn sync on with `folder` (from sync_inspect_folder).
+/// - mode "send": put this computer's data there (anything already there is kept as a backup here).
+/// - mode "use": bring the folder's data to this computer (needs its password; works locked too,
+///   e.g. on a computer that has no Ledgerly data yet).
+#[tauri::command]
+fn sync_setup(state: State<AppState>, folder: String, mode: String, password: Option<String>) -> CmdResult<SyncStatus> {
+    let mut v = state.0.lock().map_err(err)?;
+    let target = PathBuf::from(&folder);
+    if target.starts_with(&v.dir) || v.dir.starts_with(&target) {
+        return Err("Choose a folder outside Ledgerly's own folder, for example in OneDrive.".into());
+    }
+    let previous = v.sync.clone();
+    v.sync.folder = Some(folder.clone());
+    v.sync.base = None;
+    let r = (|| -> CmdResult<()> {
+        if mode == "use" {
+            let (m, db, vault, master) = fetch_remote(&v, password.as_deref(), None)?;
+            let was_open = v.conn.is_some();
+            if was_open {
+                sync::mark_closed(&previous);
+                v.close();
+            }
+            install_remote(&mut v, &m, &db, &vault, &master)?;
+            let conn = open_db(&v.dir.join(DB_FILE), &master)?;
+            v.open_with(conn, &master);
+            after_open(&mut v);
+            Ok(())
+        } else {
+            let _ = conn!(v); // must be unlocked
+            fs::create_dir_all(&target).map_err(err)?;
+            if sync::has_data(&target) {
+                keep_mine(&mut v)?;
+            }
+            v.sync.save(&v.dir)?;
+            sync::mark_closed(&previous);
+            send(&mut v)?;
+            after_open(&mut v);
+            Ok(())
+        }
+    })();
+    if let Err(e) = r {
+        if v.sync.base.is_none() {
+            // Nothing was replaced: go back to how it was.
+            v.sync = previous;
+            let _ = v.sync.save(&v.dir);
+        }
+        return Err(e);
+    }
+    v.sync_error = None;
+    Ok(status_of(&v))
+}
+
+/// Stop syncing on this computer. The data here and in the folder stay as they are.
+#[tauri::command]
+fn sync_off(state: State<AppState>) -> CmdResult<SyncStatus> {
+    let mut v = state.0.lock().map_err(err)?;
+    if v.conn.is_some() {
+        let _ = send(&mut v);
+    }
+    sync::mark_closed(&v.sync);
+    v.sync.folder = None;
+    v.sync.base = None;
+    v.sync_error = None;
+    let dir = v.dir.clone();
+    v.sync.save(&dir)?;
+    Ok(status_of(&v))
 }
 
 // ---------- plain file I/O for import/export chosen through the system dialog ----------
@@ -943,7 +1265,8 @@ pub fn run() {
         .plugin(tauri_plugin_biometry::init())
         .setup(|app| {
             let dir = vault_dir(app.handle())?;
-            app.manage(AppState(Mutex::new(Vault { conn: None, keys: None, dir, master: None, quick: None })));
+            let sync = LocalState::load(&dir);
+            app.manage(AppState(Mutex::new(Vault { conn: None, keys: None, dir, master: None, quick: None, sync, opened_at: None, sync_error: None })));
             app.manage(CaptureState(Mutex::new(None)));
             Ok(())
         })
@@ -955,6 +1278,11 @@ pub fn run() {
             vault_change_password,
             vault_new_recovery_key,
             vault_lock,
+            sync_status,
+            sync_now,
+            sync_inspect_folder,
+            sync_setup,
+            sync_off,
             db_query,
             db_execute,
             db_exec_script,
@@ -982,8 +1310,16 @@ pub fn run() {
             file_read,
             file_write
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Ledgerly");
+        .build(tauri::generate_context!())
+        .expect("error while running Ledgerly")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                // Quitting: send the latest data to the sync folder and clear the "open" note.
+                if let Ok(mut v) = app.state::<AppState>().0.lock() {
+                    close_and_send(&mut v);
+                }
+            }
+        });
 }
 
 #[cfg(test)]
@@ -1045,5 +1381,94 @@ mod tests {
         assert_eq!(db1, b"db-bytes");
         assert!(items1.is_empty());
         assert!(parse_backup(&bytes[..bytes.len() - 3]).is_err());
+    }
+
+    fn test_pc(tag: &str, cloud: &Path) -> Vault {
+        let dir = std::env::temp_dir().join(format!("ledgerly-pc-{}-{}", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("backups")).unwrap();
+        let mut sync = LocalState::load(&dir);
+        sync.folder = Some(cloud.to_string_lossy().to_string());
+        Vault { conn: None, keys: None, dir, master: None, quick: None, sync, opened_at: None, sync_error: None }
+    }
+
+    fn make_vault(v: &mut Vault, pw: &str) {
+        let mut master = [0u8; 32];
+        OsRng.fill_bytes(&mut master);
+        let vf = VaultFile { version: 1, password: wrap(&master, pw).unwrap(), recovery: wrap(&master, "rk").unwrap() };
+        fs::write(v.dir.join(VAULT_FILE), serde_json::to_vec(&vf).unwrap()).unwrap();
+        let conn = open_db(&v.dir.join(DB_FILE), &master).unwrap();
+        conn.execute_batch("CREATE TABLE t (x TEXT);").unwrap();
+        v.open_with(conn, &master);
+        // referenced_blobs needs an attachments table
+        v.conn.as_ref().unwrap().execute_batch("CREATE TABLE attachments (id TEXT, blob TEXT);").unwrap();
+    }
+
+    fn rows(v: &Vault) -> Vec<String> {
+        let c = v.conn.as_ref().unwrap();
+        let mut st = c.prepare("SELECT x FROM t ORDER BY rowid").unwrap();
+        let r = st.query_map([], |r| r.get::<_, String>(0)).unwrap().map(|x| x.unwrap()).collect();
+        r
+    }
+
+    fn unlock(v: &mut Vault, pw: &str, choice: UnlockSync) -> CmdResult<()> {
+        let master = prepare_open(v, Some(pw), None, &choice)?;
+        let conn = open_db(&v.dir.join(DB_FILE), &master)?;
+        v.open_with(conn, &master);
+        after_open(v);
+        Ok(())
+    }
+
+    #[test]
+    fn two_computers_through_a_cloud_folder() {
+        let cloud = std::env::temp_dir().join(format!("ledgerly-cloud-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&cloud);
+        fs::create_dir_all(&cloud).unwrap();
+        // Home: has data, turns sync on and sends.
+        let mut home = test_pc("home", &cloud);
+        make_vault(&mut home, "home-password");
+        home.conn.as_ref().unwrap().execute("INSERT INTO t VALUES ('house')", []).unwrap();
+        let photo = files::store(&home.files_root(), home.keys.as_ref().unwrap(), b"title scan").unwrap();
+        home.conn.as_ref().unwrap().execute("INSERT INTO attachments VALUES ('a1', ?1)", [&photo]).unwrap();
+        send(&mut home).unwrap();
+        close_and_send(&mut home);
+
+        // Work: its own older vault (other password); uses the folder's data.
+        let mut work = test_pc("work", &cloud);
+        make_vault(&mut work, "work-password");
+        work.close();
+        work.sync.base = None;
+        assert_eq!(unlock(&mut work, "work-password", UnlockSync::default()).unwrap_err(), "SYNC_CONFLICT");
+        assert_eq!(unlock(&mut work, "work-password", UnlockSync { keep: Some("theirs".into()), ..Default::default() }).unwrap_err(), "WRONG_SECRET");
+        unlock(&mut work, "home-password", UnlockSync { keep: Some("theirs".into()), ..Default::default() }).unwrap();
+        assert_eq!(rows(&work), vec!["house"]);
+        assert!(files::load(&work.files_root(), work.keys.as_ref().unwrap(), &photo).is_ok(), "photo came along");
+        assert!(fs::read_dir(work.dir.join("backups")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("Before-sync-")));
+
+        // Home tries to open while work has it open.
+        assert_eq!(unlock(&mut home, "home-password", UnlockSync::default()).unwrap_err(), "SYNC_OPEN_ELSEWHERE");
+
+        // Work edits and closes; home opens and gets the change.
+        work.conn.as_ref().unwrap().execute("INSERT INTO t VALUES ('car')", []).unwrap();
+        close_and_send(&mut work);
+        assert!(work.sync_error.is_none(), "{:?}", work.sync_error);
+        unlock(&mut home, "home-password", UnlockSync::default()).unwrap();
+        assert_eq!(rows(&home), vec!["house", "car"]);
+
+        // Both edit while home is open: work can't send over home's newer data.
+        home.conn.as_ref().unwrap().execute("INSERT INTO t VALUES ('bonds')", []).unwrap();
+        send(&mut home).unwrap();
+        fs::write(work.dir.join(DB_FILE), b"pretend work changed").unwrap();
+        let s = sync::inspect(&work.sync, &work.dir.join(DB_FILE));
+        assert!(s.conflict);
+
+        // While open, home sees work's newer copy only through sync_now (needs the app); here,
+        // a half-arrived copy is refused.
+        fs::write(cloud.join(sync::SYNC_DB), b"half").unwrap();
+        close_and_send(&mut home);
+        assert_eq!(home.sync_error.as_deref(), Some("SYNC_WAITING"));
+        assert_eq!(unlock(&mut home, "home-password", UnlockSync::default()).unwrap_err(), "SYNC_WAITING");
+        unlock(&mut home, "home-password", UnlockSync { ignore_waiting: true, ..Default::default() }).unwrap();
+        assert_eq!(rows(&home), vec!["house", "car", "bonds"]);
     }
 }

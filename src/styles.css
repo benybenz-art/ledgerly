@@ -218,3 +218,11 @@ textarea.input { height: auto; padding: 10px 12px; resize: vertical; }
 .bridge-bar.pos { background: #10B981; }
 .bridge-bar.neg { background: #EF4444; }
 .tag-stale { display: inline-flex; align-items: center; font-size: 10.5px; font-weight: 600; color: #92400e; background: #fefce8; border: 1px solid #fde68a; border-radius: 999px; padding: 1px 7px; white-space: nowrap; }
+/* Sync between computers */
+.sync-line { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; line-height: 1.5; padding: 8px 10px; border-radius: 10px; }
+.sync-line svg { flex: none; margin-top: 2px; }
+.sync-line.ok { background: #ecfdf5; color: #047857; }
+.sync-line.info { background: #eff6ff; color: #1d4ed8; }
+.sync-line.warn { background: #fff7ed; color: #c2410c; }
+.sync-ask { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 12px; background: #fff7ed; border: 1px solid #fed7aa; color: #374151; }
+.sync-banner { margin-bottom: 16px; }

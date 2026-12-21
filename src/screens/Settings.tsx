@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { useApp } from "../lib/store";
 import { Icon } from "../components/Icon";
 import { Modal, MoneyInput, parseMoney, formatTyping } from "../components/ui";
-import { backend, friendlyError, type BackupResult, type FilesStatus } from "../lib/db";
+import { backend, friendlyError, type BackupResult, type FilesStatus, type SyncStatus, type SyncFolderInfo } from "../lib/db";
+import { syncLine, whenText, newerApp } from "../lib/sync";
 import { saveSetting, saveBatch, rateUpsert, ensureSchema } from "../lib/repo";
 import { CURRENCIES } from "../lib/currencies";
 import { fmtDate, fileSize, today } from "../lib/format";
@@ -21,6 +22,7 @@ const TABS = [
   ["currencies", "Currencies & rates", "coin"],
   ["security", "Password & lock", "lock"],
   ["backups", "Backups & files", "folder"],
+  ["sync", "Sync between computers", "refresh"],
   ["data", "Import & export", "upload"],
   ["prefs", "Preferences", "cog"],
 ] as const;
@@ -44,6 +46,7 @@ export default function Settings({ initialTab }: { initialTab?: string }) {
           {tab === "currencies" && <Currencies />}
           {tab === "security" && <Security />}
           {tab === "backups" && <Backups />}
+          {tab === "sync" && <SyncTab />}
           {tab === "data" && <DataTab />}
           {tab === "prefs" && <Prefs />}
         </div>
@@ -441,3 +444,128 @@ function QuickUnlock() {
   );
 }
 
+
+/** Settings → Sync between computers: one cloud folder (OneDrive etc.) shared by two computers. */
+function SyncTab() {
+  const { reload, toast, isDesktop, lock } = useApp();
+  const [s, setS] = useState<SyncStatus | null>(null);
+  const [pick, setPick] = useState<SyncFolderInfo | null>(null);
+  const [pw, setPw] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const refresh = async () => setS(await (await backend()).syncStatus().catch(() => null));
+  useEffect(() => { refresh(); }, []);
+  if (!isDesktop) return <div className="card"><h3>Sync between computers</h3><div className="mut" style={{ marginTop: 8 }}>Sync works in the desktop app.</div></div>;
+
+  const choose = async () => {
+    setErr("");
+    const b = await backend();
+    const p = await b.pickFolder();
+    if (!p) return;
+    try {
+      const info = await b.syncInspect(p);
+      if (info.inside_app) { toast("Choose a folder outside Ledgerly's own folder, for example in OneDrive.", "error"); return; }
+      setPick(info);
+    } catch (e) { toast(friendlyError(e), "error"); }
+  };
+  const setup = async (mode: "send" | "use") => {
+    if (!pick) return;
+    setBusy(true); setErr("");
+    try {
+      const b = await backend();
+      const r = await b.syncSetup(pick.folder, mode, mode === "use" ? pw : undefined);
+      if (mode === "use") { if (localStorage.getItem("quickUnlock") === "1") await b.quickSet(true).catch(() => {}); await ensureSchema(); }
+      await reload();
+      setS(r); setPick(null); setPw("");
+      toast(mode === "use" ? "Sync is on. This computer now has the data from the sync folder." : "Sync is on. Your data is in the sync folder.");
+    } catch (e) { setErr(friendlyError(e)); } finally { setBusy(false); }
+  };
+  const syncNow = async () => {
+    setBusy(true);
+    try {
+      const r = await (await backend()).syncNow();
+      if (r.reloaded) { await ensureSchema(); await reload(); }
+      setS(r);
+      toast(r.error ? friendlyError(r.error) : r.reloaded ? `Brought in the latest changes from ${r.saved_by ?? "your other computer"}` : "Up to date", r.error ? "error" : "ok");
+    } finally { setBusy(false); }
+  };
+  const line = syncLine(s);
+  const newer = newerApp(s, __APP_VERSION__);
+
+  return (
+    <>
+      <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <h3>Sync between computers</h3>
+        <div className="mut" style={{ fontSize: 13.5, lineHeight: 1.6 }}>
+          Use Ledgerly on two computers without backing up and restoring by hand. Pick a folder that OneDrive (or Google Drive, Dropbox) keeps in sync on both.
+          Ledgerly keeps working on its own copy on each computer. When you lock or close it, it puts an encrypted copy of your data and photos in that folder; when you unlock on the other computer, it brings that copy in.
+          Your password is never put there, and the files can't be read without it.
+        </div>
+        {!s?.enabled && <div><button className="btn" onClick={choose}><Icon name="folder" size={16} color="#fff" /> Choose a sync folder…</button></div>}
+        {s?.enabled && (
+          <>
+            <table className="tbl"><tbody>
+              <tr><td className="mut" style={{ width: 170 }}>Sync folder</td><td style={{ wordBreak: "break-all" }}>{s.folder}</td></tr>
+              <tr><td className="mut">This computer</td><td>{s.this_computer}</td></tr>
+              <tr><td className="mut">Folder last saved by</td><td>{s.saved_by ? `${s.saved_by_me ? `${s.saved_by} (this computer)` : s.saved_by}, ${whenText(s.saved_at)}` : "nothing yet"}</td></tr>
+              <tr><td className="mut">Last sync here</td><td>{whenText(s.last_sync_at)}</td></tr>
+            </tbody></table>
+            {line && <div className={"sync-line " + line.tone}><Icon name="refresh" size={14} /> {line.text}</div>}
+            {newer && <div className="sync-line warn"><Icon name="alert" size={14} /> {s.saved_by} uses Ledgerly {newer} and this computer has {__APP_VERSION__}. Update this computer too, so both read the data the same way.</div>}
+            {s.conflict_copies.length > 0 && (
+              <div className="sync-line warn"><Icon name="alert" size={14} /> <span>Your cloud drive made extra copies in the sync folder: {s.conflict_copies.join(", ")}. Ledgerly doesn't use them. This happens when both computers saved at once; once both computers show the right data, you can delete them.</span></div>
+            )}
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+              <button className="btn" disabled={busy} onClick={syncNow}><Icon name="refresh" size={16} color="#fff" /> {busy ? "Syncing…" : "Sync now"}</button>
+              <button className="pill" disabled={busy} onClick={() => lock()}><Icon name="lock" size={15} /> Lock and send</button>
+              <button className="pill" disabled={busy} onClick={() => setStopping(true)}>Stop syncing on this computer</button>
+            </div>
+          </>
+        )}
+      </div>
+      <div className="card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <h3>How to use it</h3>
+        <ol style={{ margin: 0, paddingLeft: 20, fontSize: 13.5, lineHeight: 1.7 }}>
+          <li>On the computer with your latest data, choose a folder inside OneDrive. Ledgerly makes a "Ledgerly" folder there.</li>
+          <li>Wait until OneDrive shows the folder is up to date. On the other computer, choose the same folder and type your password. That computer then uses the same data (its old data is kept as a backup).</li>
+          <li>From then on, lock or close Ledgerly when you're done, and give OneDrive a moment before opening it on the other computer. While it's open, Ledgerly also sends your changes every 2 minutes.</li>
+          <li>If Ledgerly is still open on the other computer, or the newest copy hasn't finished downloading, you'll be told before it opens.</li>
+        </ol>
+        <div className="mut" style={{ fontSize: 12.5, lineHeight: 1.6 }}>
+          Tip: in File Explorer, right-click the Ledgerly folder in OneDrive and choose "Always keep on this device", so it's ready even when you're offline.
+          A Cryptomator vault works too while it's unlocked on both computers, but isn't needed: Ledgerly's files are already encrypted.
+        </div>
+      </div>
+      {pick && (
+        <Modal title={pick.has_data ? "This folder already has Ledgerly data" : "Start syncing"} onClose={() => { setPick(null); setErr(""); setPw(""); }}>
+          {pick.has_data ? (
+            <>
+              <div style={{ lineHeight: 1.6 }}>
+                <b style={{ wordBreak: "break-all" }}>{pick.folder}</b> holds data{pick.saved_by ? <> from <b>{pick.saved_by}</b>, saved {whenText(pick.saved_at)}</> : null}.
+                Usually you want to use it here: this computer's current data is saved as a backup first. Type the password you use on that computer.
+              </div>
+              <input className="input" type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Password" />
+              {err && <div className="err">{err}</div>}
+              <div className="modal-foot" style={{ flexWrap: "wrap" }}>
+                <button className="pill" disabled={busy} title="The folder's data is kept as a backup on this computer" onClick={() => setup("send")}>Replace it with this computer's data</button>
+                <button className="btn" disabled={busy || !pw} onClick={() => setup("use")}>{busy ? "Working…" : "Use the folder's data here"}</button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div style={{ lineHeight: 1.6 }}>Ledgerly will put an encrypted copy of your data and photos in <b style={{ wordBreak: "break-all" }}>{pick.folder}</b>. Then choose the same folder on your other computer.</div>
+              {err && <div className="err">{err}</div>}
+              <div className="modal-foot"><button className="pill" onClick={() => setPick(null)}>Cancel</button><button className="btn" disabled={busy} onClick={() => setup("send")}>{busy ? "Copying…" : "Start syncing"}</button></div>
+            </>
+          )}
+        </Modal>
+      )}
+      {stopping && (
+        <Confirm title="Stop syncing on this computer?" deleteLabel="Stop syncing" onKeep={() => setStopping(false)} onDelete={async () => { setS(await (await backend()).syncOff()); setStopping(false); toast("Sync is off on this computer"); }}>
+          Your data stays on this computer and in the sync folder. Changes made here from now on won't reach your other computer.
+        </Confirm>
+      )}
+    </>
+  );
+}
